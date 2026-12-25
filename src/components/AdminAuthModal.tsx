@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
-import { apiFetch, setAdminToken } from '../api';
+import { ApiError, apiFetch, setAdminToken } from '../api';
 import type { AuthStatus } from '../types';
 
 interface AdminAuthModalProps {
@@ -11,18 +11,46 @@ interface AdminAuthModalProps {
 }
 
 export function AdminAuthModal({ open, authStatus, onClose, onAuthenticated }: AdminAuthModalProps) {
+  const [liveStatus, setLiveStatus] = useState<AuthStatus>(authStatus);
+  const [mode, setMode] = useState<'setup' | 'login'>(
+    !authStatus.configured && !authStatus.usingEnvPasscode ? 'setup' : 'login'
+  );
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // Refresh auth status every time the modal opens so stale state (or a Vercel cold start) never shows the wrong form.
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setNotice(null);
+    setLiveStatus(authStatus);
+    setMode(!authStatus.configured && !authStatus.usingEnvPasscode ? 'setup' : 'login');
+
+    let active = true;
+    apiFetch<AuthStatus>('/api/auth/status')
+      .then((fresh) => {
+        if (!active) return;
+        setLiveStatus(fresh);
+        setMode(!fresh.configured && !fresh.usingEnvPasscode ? 'setup' : 'login');
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [open, authStatus.configured, authStatus.usingEnvPasscode]);
+
   if (!open) return null;
 
-  const isSetup = !authStatus.configured && !authStatus.usingEnvPasscode;
+  const isSetup = mode === 'setup' && !liveStatus.usingEnvPasscode;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
 
     if (isSetup) {
       if (passcode.length < 6) {
@@ -50,6 +78,23 @@ export function AdminAuthModal({ open, authStatus, onClose, onAuthenticated }: A
       setConfirmPasscode('');
       onAuthenticated();
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === 'SETUP_REQUIRED' || /no admin passcode configured/i.test(err.message))
+      ) {
+        setMode('setup');
+        setConfirmPasscode('');
+        setNotice('No passcode is saved on this instance yet. Set a new passcode below to unlock the console.');
+        setError(null);
+        return;
+      }
+      if (err instanceof ApiError && err.code === 'ALREADY_CONFIGURED') {
+        setMode('login');
+        setConfirmPasscode('');
+        setNotice('A passcode is already configured. Enter it below to unlock.');
+        setError(null);
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
       setSubmitting(false);
@@ -91,9 +136,15 @@ export function AdminAuthModal({ open, authStatus, onClose, onAuthenticated }: A
         </div>
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          {authStatus.usingEnvPasscode && (
+          {liveStatus.usingEnvPasscode && (
             <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
               Admin access is configured via the <span className="font-mono font-medium">ADMIN_PASSCODE</span> environment variable.
+            </p>
+          )}
+
+          {notice && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-700">
+              {notice}
             </p>
           )}
 
@@ -137,7 +188,8 @@ export function AdminAuthModal({ open, authStatus, onClose, onAuthenticated }: A
           )}
 
           <p className="text-xs text-slate-500">
-            Session tokens stay strictly in memory for this tab and clear when you refresh or lock the console.
+            Session tokens stay strictly in memory for this tab. On serverless hosts like Vercel, set{' '}
+            <span className="font-mono font-medium">ADMIN_PASSCODE</span> in Environment Variables so it stays permanent across restarts.
           </p>
 
           <div className="flex items-center justify-end gap-2.5 pt-1">

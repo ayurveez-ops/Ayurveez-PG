@@ -186,7 +186,7 @@ export function createAyurveezApp(): AyurveezAppContext {
     }
     const claimed = db.claimAdminPasscode(passcode);
     if (!claimed) {
-      res.status(409).json({ error: 'Admin passcode is already set. Please sign in.' });
+      res.status(409).json({ error: 'Admin passcode is already set. Please sign in.', code: 'ALREADY_CONFIGURED' });
       return;
     }
     const token = db.createAdminSession();
@@ -208,7 +208,7 @@ export function createAyurveezApp(): AyurveezAppContext {
     } else if (settings.adminPasscodeHash) {
       valid = verifyPasscodeHash(passcode, settings.adminPasscodeHash);
     } else {
-      res.status(400).json({ error: 'No admin passcode configured yet. Complete first-run setup first.' });
+      res.status(400).json({ error: 'No admin passcode configured yet. Complete first-run setup first.', code: 'SETUP_REQUIRED' });
       return;
     }
 
