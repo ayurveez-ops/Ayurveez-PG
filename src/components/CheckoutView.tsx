@@ -212,6 +212,26 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
     };
   }, [orderId, embed, onOrderUpdated]);
 
+  // Lightweight polling fallback for serverless hosts (e.g. Vercel) where SSE streams time out
+  useEffect(() => {
+    if (!order || (order.status !== 'pending' && order.status !== 'reviewing')) {
+      return;
+    }
+    const poll = window.setInterval(() => {
+      apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}`)
+        .then((fresh) => {
+          setOrder((prev) => {
+            if (!prev) return fresh;
+            if (prev.status === fresh.status && prev.utr === fresh.utr) return prev;
+            onOrderUpdated?.();
+            return fresh;
+          });
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(poll);
+  }, [order?.status, orderId, onOrderUpdated]);
+
   async function copyValue(key: 'upi' | 'amount' | 'ref' | 'uri', value: string) {
     try {
       await navigator.clipboard.writeText(value);

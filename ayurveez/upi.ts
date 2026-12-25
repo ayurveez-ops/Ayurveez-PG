@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { formatPaiseToRupees, parseAmountToPaise } from './security.ts';
+import { formatPaiseToRupees, parseAmountToPaise } from './security.js';
 
 export interface UpiPaymentUriInput {
   vpa: string;

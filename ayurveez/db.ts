@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { generateToken, hashPasscode } from './security.ts';
+import { generateToken, hashPasscode } from './security.js';
 
 export type OrderStatus = 'pending' | 'reviewing' | 'paid' | 'cod' | 'rejected' | 'expired';
 export type PaymentMethod = 'UPI' | 'COD';
@@ -96,7 +97,11 @@ export class AyurveezDb {
   private readonly db: DatabaseSync;
 
   constructor(dbPath?: string) {
-    const resolved = dbPath || path.resolve(process.cwd(), 'data', 'ayurveez-pay.sqlite');
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    const defaultPath = isServerless
+      ? path.join(os.tmpdir(), 'ayurveez-pay.sqlite')
+      : path.resolve(process.cwd(), 'data', 'ayurveez-pay.sqlite');
+    const resolved = dbPath || process.env.SQLITE_DB_PATH || defaultPath;
     if (resolved !== ':memory:') {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
     }

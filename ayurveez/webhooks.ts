@@ -1,5 +1,5 @@
-import { signWebhookPayload, validateWebhookUrl } from './security.ts';
-import type { AyurveezDb, OrderRecord, WebhookDeliveryRecord } from './db.ts';
+import { signWebhookPayload, validateWebhookUrl } from './security.js';
+import type { AyurveezDb, OrderRecord, WebhookDeliveryRecord } from './db.js';
 
 export type WebhookEventType =
   | 'payment.paid'
