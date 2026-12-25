@@ -3,17 +3,14 @@ import {
   FileCheck2,
   LayoutDashboard,
   Link2,
-  Lock,
   Menu,
   Plus,
   ReceiptText,
   Settings,
-  Unlock,
   Webhook,
   X
 } from 'lucide-react';
-import { apiFetch, getAdminToken, setAdminToken } from './api';
-import { AdminAuthModal } from './components/AdminAuthModal';
+import { apiFetch } from './api';
 import { CheckoutView } from './components/CheckoutView';
 import { LinksTab } from './components/LinksTab';
 import { OrderDrawer } from './components/OrderDrawer';
@@ -22,7 +19,7 @@ import { ReconcileTab } from './components/ReconcileTab';
 import { SettingsTab } from './components/SettingsTab';
 import { TransactionsTab } from './components/TransactionsTab';
 import { WebhooksTab } from './components/WebhooksTab';
-import type { AuthStatus, MerchantPublic, OrderStatus, PaymentLink, PublicOrder, SummaryStats } from './types';
+import type { MerchantPublic, OrderStatus, PaymentLink, PublicOrder, SummaryStats } from './types';
 
 type TabId = 'overview' | 'transactions' | 'links' | 'reconcile' | 'webhooks' | 'settings';
 
@@ -75,12 +72,6 @@ function MerchantConsole() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [authStatus, setAuthStatus] = useState<AuthStatus>({
-    configured: false,
-    usingEnvPasscode: false,
-    authenticated: false
-  });
-  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   const [activeCheckoutId, setActiveCheckoutId] = useState<string | null>(null);
@@ -88,15 +79,8 @@ function MerchantConsole() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [sumData, authData] = await Promise.all([
-        apiFetch<SummaryPayload>('/api/public/summary'),
-        apiFetch<AuthStatus>('/api/auth/status')
-      ]);
+      const sumData = await apiFetch<SummaryPayload>('/api/public/summary');
       setSummary(sumData);
-      setAuthStatus(authData);
-      if (!authData.authenticated && getAdminToken()) {
-        setAdminToken(null);
-      }
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to connect to Ayurveez Pay server.');
@@ -112,21 +96,6 @@ function MerchantConsole() {
   const bumpRefresh = useCallback(() => {
     setRefreshToken((n) => n + 1);
   }, []);
-
-  async function handleLockOrUnlock() {
-    if (authStatus.authenticated) {
-      try {
-        await apiFetch('/api/auth/logout', { method: 'POST' });
-      } catch {
-        // Clear locally regardless
-      }
-      setAdminToken(null);
-      setDrawerOrderId(null);
-      setAuthStatus((prev) => ({ ...prev, authenticated: false }));
-    } else {
-      setAuthModalOpen(true);
-    }
-  }
 
   async function handleQuickNewCheckout() {
     try {
@@ -236,23 +205,6 @@ function MerchantConsole() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={handleLockOrUnlock}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              {authStatus.authenticated ? (
-                <>
-                  <Unlock className="h-3.5 w-3.5 text-[#15803D]" />
-                  Lock Console
-                </>
-              ) : (
-                <>
-                  <Lock className="h-3.5 w-3.5 text-slate-500" />
-                  Unlock Console
-                </>
-              )}
-            </button>
-            <button
-              type="button"
               onClick={handleQuickNewCheckout}
               className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#0F5132] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0B3E26]"
             >
@@ -292,51 +244,51 @@ function MerchantConsole() {
 
               {activeTab === 'transactions' && (
                 <TransactionsTab
-                  authenticated={authStatus.authenticated}
+                  authenticated
                   refreshToken={refreshToken}
                   onSelectOrder={(orderId) => setDrawerOrderId(orderId)}
-                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onRequireAuth={() => {}}
                 />
               )}
 
               {activeTab === 'links' && (
                 <LinksTab
                   links={summary.links}
-                  authenticated={authStatus.authenticated}
+                  authenticated
                   onRefresh={bumpRefresh}
                   onOpenCheckout={(order) => {
                     setActiveCheckoutId(order.id);
                     bumpRefresh();
                   }}
-                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onRequireAuth={() => {}}
                 />
               )}
 
               {activeTab === 'reconcile' && (
                 <ReconcileTab
-                  authenticated={authStatus.authenticated}
+                  authenticated
                   refreshToken={refreshToken}
                   onUpdated={bumpRefresh}
-                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onRequireAuth={() => {}}
                 />
               )}
 
               {activeTab === 'webhooks' && (
                 <WebhooksTab
-                  authenticated={authStatus.authenticated}
+                  authenticated
                   refreshToken={refreshToken}
                   webhookConfigured={Boolean(summary.merchant.webhookConfigured)}
-                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onRequireAuth={() => {}}
                   onGoToSettings={() => setActiveTab('settings')}
                 />
               )}
 
               {activeTab === 'settings' && (
                 <SettingsTab
-                  authenticated={authStatus.authenticated}
+                  authenticated
                   refreshToken={refreshToken}
                   onSaved={bumpRefresh}
-                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onRequireAuth={() => {}}
                 />
               )}
             </>
@@ -361,21 +313,7 @@ function MerchantConsole() {
         orderId={drawerOrderId}
         onClose={() => setDrawerOrderId(null)}
         onUpdated={bumpRefresh}
-        onRequireAuth={() => {
-          setDrawerOrderId(null);
-          setAuthModalOpen(true);
-        }}
-      />
-
-      {/* Admin Passcode Setup / Sign-In Modal */}
-      <AdminAuthModal
-        open={authModalOpen}
-        authStatus={authStatus}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={() => {
-          setAuthModalOpen(false);
-          bumpRefresh();
-        }}
+        onRequireAuth={() => setDrawerOrderId(null)}
       />
     </div>
   );

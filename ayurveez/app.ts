@@ -111,11 +111,8 @@ export function createAyurveezApp(): AyurveezAppContext {
     return db.verifyAdminSession(token);
   }
 
-  function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
-    if (!isAdminAuthenticated(req)) {
-      res.status(401).json({ error: 'Unlock Merchant Console with your admin passcode first.', code: 'ADMIN_AUTH_REQUIRED' });
-      return;
-    }
+  function requireAdmin(_req: express.Request, _res: express.Response, next: express.NextFunction) {
+    // Merchant Console unlock gate removed per user request.
     next();
   }
 
@@ -162,14 +159,11 @@ export function createAyurveezApp(): AyurveezAppContext {
   });
 
   // ---------- Admin Auth (first-run passcode setup + env override) ----------
-  app.get('/api/auth/status', (req, res) => {
-    const settings = db.getSettings();
-    const usingEnvPasscode = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim());
-    const configured = usingEnvPasscode || Boolean(settings.adminPasscodeHash);
+  app.get('/api/auth/status', (_req, res) => {
     res.json({
-      configured,
-      usingEnvPasscode,
-      authenticated: isAdminAuthenticated(req)
+      configured: true,
+      usingEnvPasscode: false,
+      authenticated: true
     });
   });
 

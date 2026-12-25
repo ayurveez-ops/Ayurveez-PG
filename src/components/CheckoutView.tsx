@@ -585,9 +585,9 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                 </div>
               )}
 
-              {order.merchant.upiId.trim().toLowerCase() === 'ayurveez@upi' && (
+              {order.merchant.upiId.trim().toLowerCase() === 'yourname@upi' && (
                 <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
-                  Placeholder UPI ID (<span className="font-mono font-medium text-slate-800">ayurveez@upi</span>). Set your real VPA in Settings before collecting live payments.
+                  Set your real UPI ID in Settings before collecting live payments.
                 </p>
               )}
 

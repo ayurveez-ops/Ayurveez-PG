@@ -230,9 +230,9 @@ export class AyurveezDb {
           webhook_secret, api_key, observer_token, admin_passcode_hash, updated_at
         ) VALUES (1, ?, ?, ?, ?, ?, ?, 1, 1, '', ?, ?, ?, NULL, ?)
       `).run(
-        process.env.AYURVEEZ_BUSINESS_NAME || 'Ayurveez',
-        process.env.AYURVEEZ_PAYEE_NAME || 'Ayurveez Wellness',
-        process.env.AYURVEEZ_UPI_ID || 'ayurveez@upi',
+        process.env.AYURVEEZ_BUSINESS_NAME || 'Ayurveez-Connect',
+        process.env.AYURVEEZ_PAYEE_NAME || 'Ayurveez-Connect',
+        process.env.AYURVEEZ_UPI_ID || 'thersk@axl',
         process.env.AYURVEEZ_SUPPORT_EMAIL || 'ayurveez@gmail.com',
         process.env.AYURVEEZ_SUPPORT_PHONE || '',
         15,
