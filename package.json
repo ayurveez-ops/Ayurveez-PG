@@ -1,13 +1,9 @@
 {
-  "name": "youpi-pg",
+  "name": "ayurveez-pay",
   "version": "1.0.0",
   "type": "module",
-  "description": "Self-Hosted White-Label UPI Payment Gateway with Payment Observation Engine",
+  "description": "Ayurveez Pay — Standalone UPI Payment Gateway & Merchant Console",
   "private": true,
-  "workspaces": [
-    "packages/*",
-    "apps/*"
-  ],
   "scripts": {
     "build": "vite build",
     "clean": "node scripts/clean.js",
@@ -33,13 +29,8 @@
   "engines": {
     "node": ">=22.5.0"
   },
-  "author": "Antigravity Systems",
+  "author": "Ayurveez",
   "license": "Commercial",
-  "allowScripts": {
-    "better-sqlite3@12.11.1": true,
-    "protobufjs@8.8.1": true,
-    "protobufjs@7.6.6": true
-  },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/express": "^5.0.6",

@@ -1,0 +1,17 @@
+apps
+packages
+assets
+data
+docs
+scripts
+reports
+.agents
+.github
+bun.lock
+Dockerfile
+docker-compose.yml
+render.yaml
+gl_step.sh
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
