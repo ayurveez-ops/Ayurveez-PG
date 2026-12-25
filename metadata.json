@@ -1,0 +1,6 @@
+{
+  "name": "Ayurveez Payment Gateway",
+  "description": "Self-hosted white-label UPI payment gateway for Ayurveez built on YOUPI PG, featuring a live checkout portal, storefront demo, merchant admin dashboard, counter QR stand studio, and payment core REST API.",
+  "requestFramePermissions": [],
+  "capabilities": []
+}

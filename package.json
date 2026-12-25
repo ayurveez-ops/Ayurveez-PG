@@ -1,0 +1,59 @@
+{
+  "name": "youpi-pg",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Self-Hosted White-Label UPI Payment Gateway with Payment Observation Engine",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "clean": "node scripts/clean.js",
+    "db:setup": "node scripts/init-db.cjs",
+    "sync:package": "node scripts/sync-package.cjs",
+    "start": "tsx server.ts",
+    "start:prod": "NODE_ENV=production tsx server.ts",
+    "start:prod:api": "node apps/payment-api/src/index.js",
+    "dev": "tsx server.ts",
+    "dev:youpi": "node scripts/start-aistudio.js",
+    "dev:multi": "node scripts/dev.js",
+    "test": "node scripts/test-all.js",
+    "test:all": "node scripts/test-all.js",
+    "test:acceptance": "node --test scripts/production-infrastructure.test.js",
+    "build:android:apk": "node scripts/build-android-apk.js",
+    "sync:android-allowlist": "node scripts/sync-android-allowlist.js",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "author": "Antigravity Systems",
+  "license": "Commercial",
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true,
+    "protobufjs@8.8.1": true,
+    "protobufjs@7.6.6": true
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "express": "^5.3.0",
+    "lucide-react": "^1.96.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "vite": "^8.4.6"
+  }
+}
