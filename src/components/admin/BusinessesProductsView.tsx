@@ -88,6 +88,7 @@ export function BusinessesProductsView({
   const [bizBankIfsc, setBizBankIfsc] = useState('');
   const [bizBankName, setBizBankName] = useState('');
   const [bizBankBranch, setBizBankBranch] = useState('');
+  const [bizWebhookUrl, setBizWebhookUrl] = useState('');
   const [bizActive, setBizActive] = useState(true);
   const [savingBiz, setSavingBiz] = useState(false);
 
@@ -151,6 +152,7 @@ export function BusinessesProductsView({
     setBizBankIfsc(b.bankIfsc || '');
     setBizBankName(b.bankName || '');
     setBizBankBranch(b.bankBranch || '');
+    setBizWebhookUrl(b.webhookUrl || '');
     setBizActive(b.active);
     setError('');
     setNotice('');
@@ -174,6 +176,7 @@ export function BusinessesProductsView({
     setBizBankIfsc('');
     setBizBankName('');
     setBizBankBranch('');
+    setBizWebhookUrl('');
     setBizActive(true);
   }
 
@@ -196,6 +199,10 @@ export function BusinessesProductsView({
     if (!bizName.trim()) return;
     if (bizUpiId.trim() && !/^[a-zA-Z0-9._-]{2,60}@[a-zA-Z]{2,30}$/.test(bizUpiId.trim())) {
       setError('Enter a valid division UPI ID (e.g. thersk@axl) or leave it blank to use the central UPI ID.');
+      return;
+    }
+    if (bizWebhookUrl.trim() && !/^https:\/\/[^\s]+$/i.test(bizWebhookUrl.trim())) {
+      setError('Enter a valid HTTPS webhook URL (e.g. https://ayurveez-connect.vercel.app/api/youpi/webhook) or leave blank.');
       return;
     }
     setError('');
@@ -227,6 +234,7 @@ export function BusinessesProductsView({
         bankIfsc: bizBankIfsc,
         bankName: bizBankName,
         bankBranch: bizBankBranch,
+        webhookUrl: bizWebhookUrl.trim(),
         active: bizActive
       });
       setNotice(editingBizId ? 'Business division updated.' : 'Business division created.');
@@ -707,6 +715,21 @@ export function BusinessesProductsView({
                   placeholder="Branch"
                   className="h-9 rounded-lg border border-slate-300 px-3 text-xs"
                 />
+              </div>
+              <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Live Webhook URL (Optional — for two-way sync)
+                </label>
+                <input
+                  type="url"
+                  value={bizWebhookUrl}
+                  onChange={(e) => setBizWebhookUrl(e.target.value)}
+                  placeholder="https://ayurveez-connect.vercel.app/api/youpi/webhook"
+                  className="w-full h-9 rounded-lg border border-slate-300 px-3 text-xs font-mono"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Signed payment events (Pending, Verified/Success, Rejected, Cancelled, Refunded) are posted here with HMAC-SHA256 using <span className="font-mono text-slate-700">YOUPI_WEBHOOK_SECRET</span> from Vercel env vars. Never enter secrets here.
+                </p>
               </div>
             </div>
 

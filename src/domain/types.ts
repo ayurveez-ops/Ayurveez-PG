@@ -38,6 +38,7 @@ export interface BusinessDivision {
   bankIfsc?: string;
   bankName?: string;
   bankBranch?: string;
+  webhookUrl?: string;
   isDefault?: boolean;
   active: boolean;
   createdAt: string;

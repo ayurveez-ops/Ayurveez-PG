@@ -9,6 +9,14 @@
       "maxDuration": 20,
       "includeFiles": "api/lib/**"
     },
+    "api/dispatch-webhook.ts": {
+      "maxDuration": 15,
+      "includeFiles": "api/lib/**"
+    },
+    "api/youpi-sync.ts": {
+      "maxDuration": 15,
+      "includeFiles": "api/lib/**"
+    },
     "api/rate-check.ts": {
       "maxDuration": 10,
       "includeFiles": "api/lib/**"
@@ -34,6 +42,14 @@
     {
       "source": "/api/notify-email",
       "destination": "/api/notify-email"
+    },
+    {
+      "source": "/api/dispatch-webhook",
+      "destination": "/api/dispatch-webhook"
+    },
+    {
+      "source": "/api/youpi/sync",
+      "destination": "/api/youpi-sync"
     },
     {
       "source": "/api/rate-check",

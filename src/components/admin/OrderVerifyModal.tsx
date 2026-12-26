@@ -25,7 +25,10 @@ import {
   rejectOrFailOrderByAdmin,
   verifyOrderByAdmin
 } from '../../lib/firestoreStore';
-import { dispatchStatusEmailForOrder } from '../../lib/notifyClient';
+import {
+  dispatchAdminWebhookEvent,
+  dispatchStatusEmailForOrder
+} from '../../lib/notifyClient';
 import { downloadReceiptPng } from '../../lib/receiptImage';
 import { StatusDotLabel } from '../BrandMark';
 
@@ -101,6 +104,11 @@ export function OrderVerifyModal({
       });
       onOrderUpdated(updated);
       setNotice('Order marked Verified against central bank records.');
+      void dispatchAdminWebhookEvent({
+        order: updated,
+        event: 'VERIFIED',
+        bankUtr
+      });
       if (updated.customerEmail) {
         const emailRes = await dispatchStatusEmailForOrder({
           order: updated,
@@ -146,6 +154,11 @@ export function OrderVerifyModal({
       });
       onOrderUpdated(updated);
       setNotice(`Order marked ${decision === 'FAILED' ? 'Failed' : 'Rejected'}.`);
+      void dispatchAdminWebhookEvent({
+        order: updated,
+        event: decision,
+        reason: cleanReason
+      });
       if (updated.customerEmail) {
         const emailRes = await dispatchStatusEmailForOrder({
           order: updated,
@@ -222,6 +235,11 @@ export function OrderVerifyModal({
         refundReference
       });
       onOrderUpdated(updated);
+      void dispatchAdminWebhookEvent({
+        order: updated,
+        event: target,
+        reason: refundReason
+      });
       setNotice(
         target === 'REFUNDED'
           ? 'Manual refund marked complete.'

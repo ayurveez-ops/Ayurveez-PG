@@ -52,7 +52,11 @@ import {
   submitCustomerPaymentPending,
   transitionCustomerCheckoutStatus
 } from '../lib/firestoreStore';
-import { checkCheckoutRateLimit, safeImageUrl } from '../lib/notifyClient';
+import {
+  checkCheckoutRateLimit,
+  dispatchCustomerWebhookEvent,
+  safeImageUrl
+} from '../lib/notifyClient';
 
 interface CheckoutPageProps {
   accessToken?: string | null;
@@ -735,6 +739,10 @@ export function CheckoutPage({
       });
       setCheckout(updated);
       setReturnedFromApp(false);
+      void dispatchCustomerWebhookEvent({
+        accessToken: reserved.token,
+        event: 'PAYMENT_VERIFICATION_PENDING'
+      });
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -764,6 +772,10 @@ export function CheckoutPage({
         customerEmail: contact.email || undefined
       });
       setCheckout(updated);
+      void dispatchCustomerWebhookEvent({
+        accessToken: reserved.token,
+        event: 'PAYMENT_VERIFICATION_PENDING'
+      });
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -784,6 +796,10 @@ export function CheckoutPage({
         nextStatus: 'CANCELLED'
       });
       setCheckout((prev) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
+      void dispatchCustomerWebhookEvent({
+        accessToken: activeToken,
+        event: 'CANCELLED'
+      });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Unable to cancel checkout.' });
     } finally {
@@ -874,6 +890,10 @@ export function CheckoutPage({
           nextStatus: 'CANCELLED'
         });
         setCheckout((prev) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
+        void dispatchCustomerWebhookEvent({
+          accessToken: activeToken,
+          event: 'CANCELLED'
+        });
       } catch (err) {
         setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Unable to cancel checkout.' });
         setBusyAction(null);

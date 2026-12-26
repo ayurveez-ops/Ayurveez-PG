@@ -150,3 +150,150 @@ export function safeImageUrl(raw?: string): string {
   }
   return '';
 }
+
+export interface WebhookDispatchResult {
+  ok: boolean;
+  skipped?: boolean;
+  deduplicated?: boolean;
+  event?: string;
+  targetUrl?: string;
+  deliveryId?: string;
+  httpStatus?: number;
+  responseSnippet?: string;
+  code?: string;
+  error?: string;
+}
+
+/**
+ * Triggers POST /api/dispatch-webhook for non-privileged customer lifecycle events
+ * (PAYMENT_VERIFICATION_PENDING, CANCELLED, EXPIRED). The server reads authoritative
+ * order state directly from Firestore `public_checkouts/{accessToken}`.
+ */
+export async function dispatchCustomerWebhookEvent(params: {
+  accessToken: string;
+  event: 'PAYMENT_VERIFICATION_PENDING' | 'CANCELLED' | 'EXPIRED';
+}): Promise<void> {
+  try {
+    await fetch('/api/dispatch-webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accessToken: params.accessToken,
+        event: params.event
+      }),
+      keepalive: true
+    });
+  } catch {
+    // Best-effort live sync; never block checkout UX
+  }
+}
+
+/**
+ * Triggers POST /api/dispatch-webhook with the signed-in admin's Firebase ID token
+ * for authoritative status updates (VERIFIED/SUCCESS, REJECTED, FAILED, REFUNDED).
+ */
+export async function dispatchAdminWebhookEvent(params: {
+  order: PaymentOrder;
+  event: 'VERIFIED' | 'REJECTED' | 'FAILED' | 'REFUND_PENDING' | 'REFUNDED';
+  bankUtr?: string;
+  reason?: string;
+}): Promise<WebhookDispatchResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Sign in again to sync webhook.' };
+  }
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    return { ok: false, code: 'TOKEN_ERROR', error: 'Unable to retrieve authentication token.' };
+  }
+
+  try {
+    const res = await fetch('/api/dispatch-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        accessToken: params.order.accessToken,
+        businessId: params.order.businessId,
+        businessName: params.order.businessName,
+        event: params.event,
+        bankUtr: params.bankUtr || params.order.adminBankUtr || params.order.customerUtr || '',
+        reason: params.reason || params.order.rejectionReason || '',
+        customerEmail: params.order.customerEmail || '',
+        customerWhatsapp: params.order.customerWhatsapp || ''
+      })
+    });
+    const data = (await res.json().catch(() => ({}))) as WebhookDispatchResult;
+    if (res.ok && data.ok) {
+      return data;
+    }
+    return {
+      ok: false,
+      code: data.code,
+      httpStatus: data.httpStatus ?? res.status,
+      error: data.error || `Webhook sync returned HTTP ${res.status}.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Unable to reach webhook dispatcher.'
+    };
+  }
+}
+
+/**
+ * Sends a signed WEBHOOK_TEST ping from the Guide Setup page to verify
+ * both URL connectivity and matching YOUPI_WEBHOOK_SECRET across deployments.
+ */
+export async function sendTestWebhook(params: {
+  businessId: string;
+  businessName: string;
+  webhookUrl?: string;
+}): Promise<WebhookDispatchResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Sign in as admin to send a test webhook.' };
+  }
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    return { ok: false, code: 'TOKEN_ERROR', error: 'Unable to retrieve authentication token.' };
+  }
+
+  try {
+    const res = await fetch('/api/dispatch-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        event: 'WEBHOOK_TEST',
+        businessId: params.businessId,
+        businessName: params.businessName,
+        webhookUrl: params.webhookUrl?.trim() || undefined
+      })
+    });
+    const data = (await res.json().catch(() => ({}))) as WebhookDispatchResult;
+    if (res.ok && data.ok) return data;
+    return {
+      ok: false,
+      code: data.code,
+      httpStatus: data.httpStatus ?? res.status,
+      responseSnippet: data.responseSnippet,
+      error: data.error || `Webhook test failed (HTTP ${res.status}).`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Network error calling /api/dispatch-webhook.'
+    };
+  }
+}

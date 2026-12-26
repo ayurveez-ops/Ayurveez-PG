@@ -10,14 +10,17 @@ import {
   Globe,
   Link2,
   Menu,
+  Send,
   ShieldCheck,
   Smartphone,
   Sparkles,
   UserCheck,
+  Webhook,
   Workflow
 } from 'lucide-react';
 import { formatPaiseCompact } from '../../domain/money';
 import type { BusinessDivision, ProductItem } from '../../domain/types';
+import { sendTestWebhook } from '../../lib/notifyClient';
 
 interface SetupGuideViewProps {
   businesses: BusinessDivision[];
@@ -34,6 +37,11 @@ export function SetupGuideView({ businesses, products }: SetupGuideViewProps) {
   const [customAmount, setCustomAmount] = useState('499');
   const [websiteDomain, setWebsiteDomain] = useState('https://ayurveez-connect.vercel.app');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookTestResult, setWebhookTestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const origin = (gatewayUrlInput.trim() || 'https://ayurveez-pg.vercel.app').replace(/\/+$/, '');
   const activeBiz = businesses.find((b) => b.id === selectedBizId) || businesses[0] || null;
@@ -54,6 +62,21 @@ export function SetupGuideView({ businesses, products }: SetupGuideViewProps) {
       )}&amount=${encodeURIComponent(customAmount.trim() || '499')}&returnUrl=${encodeURIComponent(normalizedWebsite)}`;
 
   const adminGatewayUrl = `${origin}/?business=${encodeURIComponent(slugOrId)}`;
+  const websiteWebhookUrl =
+    activeBiz?.webhookUrl?.trim() || `${normalizedWebsite}/api/youpi/webhook`;
+  const gatewaySyncUrl = `${origin}/api/youpi/sync`;
+  const websiteHost = normalizedWebsite.replace(/^https?:\/\//i, '').split('/')[0];
+
+  const gatewayEnvBlock = `# Set these in Vercel → ayurveez-pg → Settings → Environment Variables
+YOUPI_WEBHOOK_SECRET=<PASTE_SAME_32_CHAR_RANDOM_SECRET_ON_BOTH_PROJECTS>
+AYURVEEZ_CONNECT_WEBHOOK_URL=${websiteWebhookUrl}
+AYURVEEZ_ALLOWED_WEBHOOK_HOSTS=${websiteHost}`;
+
+  const websiteEnvBlock = `# Set these in Vercel → ${websiteHost} → Settings → Environment Variables
+YOUPI_WEBHOOK_SECRET=<PASTE_SAME_32_CHAR_RANDOM_SECRET_ON_BOTH_PROJECTS>
+YOUPI_GATEWAY_URL=${origin}
+YOUPI_SYNC_URL=${gatewaySyncUrl}
+YOUPI_WEBHOOK_URL=${websiteWebhookUrl}`;
 
   const productListForPrompt =
     bizProducts.length > 0
@@ -79,16 +102,33 @@ Please make these exact changes:
 ${productListForPrompt}
    - Do NOT add Razorpay, Cashfree, or any other gateway. Do NOT hardcode any API keys or secrets.
 
-2. Admin Dashboard Hamburger Menu → "Payment Gateway":
+2. Live Two-Way Webhook Receiver (POST /api/youpi/webhook) & Signed Sync:
+   - Receive gateway events at: ${websiteWebhookUrl}
+   - Verify HMAC-SHA256 signature computed over the RAW unparsed JSON request bytes using process.env.YOUPI_WEBHOOK_SECRET (matching the exact same value configured on ${origin}):
+     - Header "X-Gateway-Signature": "sha256=<64-char-hex-hmac>" (also sent as "X-Ayurveez-Signature")
+     - Header "X-Gateway-Event": "SUCCESS" | "PAYMENT_VERIFICATION_PENDING" | "REJECTED" | "FAILED" | "CANCELLED" | "EXPIRED" | "REFUND_PENDING" | "REFUNDED" | "WEBHOOK_TEST"
+     - Header "X-Gateway-Delivery-Id": unique UUID for idempotency
+     - Header "X-Gateway-Timestamp": unix milliseconds
+   - Use crypto.timingSafeEqual when comparing signatures and reject mismatches with HTTP 401.
+   - JSON payload fields: { event, status, paymentId, orderId, orderNumber, businessId, businessName, productName, amount, amountPaise, originalAmountPaise, currency, method, paymentMethod, utr, customerName, customerEmail, customerWhatsapp, rejectionReason, completedAt, timestamp }.
+   - Respond HTTP 200 { received: true } after saving/updating the event idempotently.
+   - For outbound signed status checks or connectivity pings from this website to AYURVEEZ PAY, POST JSON signed with the same HMAC-SHA256 secret (X-Gateway-Signature + X-Gateway-Timestamp) to:
+     ${gatewaySyncUrl}
+     Body examples:
+     - Ping: { "action": "ping" }
+     - Order status: { "action": "order_status", "accessToken": "<checkout_token>" }
+   - Never hardcode YOUPI_WEBHOOK_SECRET in source code; read it strictly from server-side process.env.YOUPI_WEBHOOK_SECRET.
+
+3. Admin Dashboard Hamburger Menu → "Payment Gateway":
    - When an admin is logged in to this website's Admin Dashboard, add a new menu item labeled "Payment Gateway" inside BOTH the desktop sidebar and the mobile hamburger menu.
    - Clicking "Payment Gateway" should open the ${bizName} payment console at:
      ${adminGatewayUrl}
    - Open it in a NEW tab (target="_blank" rel="noopener noreferrer") instead of a cross-origin <iframe>, so Google Sign-In popup authentication and session cookies work reliably and the admin can view all ${bizName} transactions, pending verifications, reconciliation, and reports directly.
    - Optional: Also show a small info card inside the admin dashboard with a button "Open ${bizName} Payments" linking to ${adminGatewayUrl}.
 
-3. Safety & Consistency:
+4. Safety & Consistency:
    - Preserve all existing features, pages, and authentication of this website.
-   - Never treat redirects alone as paid; all payments are manually verified inside ${origin} against bank records.`;
+   - Never treat browser redirects alone as paid; only treat server-verified webhook events with event === "SUCCESS" and method !== "COD" as paid.`;
 
   const htmlCheckoutSnippet = `<a
   href="${customerCheckoutUrl}"
@@ -112,6 +152,35 @@ ${productListForPrompt}
     navigator.clipboard?.writeText(value).catch(() => {});
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(null), 2000);
+  }
+
+  async function handleSendTestWebhook() {
+    if (!activeBiz) {
+      setWebhookTestResult({ ok: false, text: 'Select a business division first.' });
+      return;
+    }
+    setTestingWebhook(true);
+    setWebhookTestResult(null);
+    try {
+      const res = await sendTestWebhook({
+        businessId: activeBiz.id,
+        businessName: activeBiz.name,
+        webhookUrl: websiteWebhookUrl
+      });
+      if (res.ok) {
+        setWebhookTestResult({
+          ok: true,
+          text: `Test webhook delivered to ${res.targetUrl || websiteWebhookUrl} (HTTP ${res.httpStatus || 200}). Check ${websiteHost}'s webhook feed!`
+        });
+      } else {
+        setWebhookTestResult({
+          ok: false,
+          text: res.error || 'Webhook test failed. Make sure YOUPI_WEBHOOK_SECRET is set on both Vercel projects and redeploy.'
+        });
+      }
+    } finally {
+      setTestingWebhook(false);
+    }
   }
 
   return (
@@ -251,6 +320,107 @@ ${productListForPrompt}
         </div>
       </section>
 
+      {/* LIVE TWO-WAY WEBHOOK & SYNC SETUP */}
+      <section className="bg-white border-2 border-emerald-200 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-[#0F5132]">
+              <Webhook className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Live Two-Way Webhook &amp; Sync URLs (Ready Now)
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Copy these exact endpoints and matching environment variables to both Vercel projects so every payment event appears automatically in <strong>{websiteHost}</strong>.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={testingWebhook || !activeBiz}
+            onClick={handleSendTestWebhook}
+            className="h-9 px-3.5 rounded-xl bg-[#0F5132] hover:bg-[#0B3E26] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {testingWebhook ? 'Sending Test…' : 'Send Test Webhook'}
+          </button>
+        </div>
+
+        {webhookTestResult && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+              webhookTestResult.ok
+                ? 'border-emerald-200 bg-emerald-50 text-[#15803D]'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {webhookTestResult.text}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-[#0F5132]">
+              Webhook URL (Target on {websiteHost})
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 truncate rounded-lg bg-white border border-emerald-200 px-2.5 py-2 text-[11px] font-mono text-slate-800">
+                {websiteWebhookUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText('whUrl', websiteWebhookUrl)}
+                className="h-8 px-3 rounded-lg bg-[#0F5132] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                {copiedKey === 'whUrl' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'whUrl' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              Also paste this in <strong>Businesses &amp; Catalog → Edit {bizName} → Live Webhook URL</strong>.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-[#1E3A8A]">
+              Signed Sync URL (Hosted on ayurveez-pg.vercel.app)
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 truncate rounded-lg bg-white border border-indigo-200 px-2.5 py-2 text-[11px] font-mono text-slate-800">
+                {gatewaySyncUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText('syncUrl', gatewaySyncUrl)}
+                className="h-8 px-3 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                {copiedKey === 'syncUrl' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'syncUrl' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              Supports signed <span className="font-mono">POST</span> actions: <span className="font-mono">ping</span> and <span className="font-mono">order_status</span>.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <SnippetCard
+            title="Vercel Env Vars → ayurveez-pg.vercel.app"
+            code={gatewayEnvBlock}
+            copied={copiedKey === 'gwEnv'}
+            onCopy={() => copyText('gwEnv', gatewayEnvBlock)}
+          />
+          <SnippetCard
+            title={`Vercel Env Vars → ${websiteHost}`}
+            code={websiteEnvBlock}
+            copied={copiedKey === 'webEnv'}
+            onCopy={() => copyText('webEnv', websiteEnvBlock)}
+          />
+        </div>
+      </section>
+
       {/* VISUAL FLOW CHART */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6">
         <div className="flex items-center gap-2">
@@ -362,18 +532,18 @@ ${productListForPrompt}
         <div className="space-y-3">
           <StepCard
             num={3}
-            title="Assign Merchant Access in Settings & Staff"
-            body={`Go to Settings & Staff inside AYURVEEZ PAY → add the Gmail address of the ${bizName} admin with role finance_admin → select ONLY "${bizName}". They will manage only ${bizName} orders, pending verifications, reconciliation, and reports (Businesses & Settings stay hidden).`}
+            title="Add Matching Secret & Webhook URL in Vercel (Both Projects)"
+            body={`Generate one strong random secret (e.g. 32+ characters) and add it as YOUPI_WEBHOOK_SECRET on both Vercel projects (ayurveez-pg.vercel.app and ${websiteHost}). On ayurveez-pg, also save ${websiteWebhookUrl} in Businesses & Catalog → Edit ${bizName} → Live Webhook URL (or set AYURVEEZ_CONNECT_WEBHOOK_URL).`}
           />
           <StepCard
             num={4}
-            title="Add Vercel Domains in Firebase Authorized Domains"
-            body={`Open Firebase Console → select project predictive-buffer-13zd3 → Authentication → Settings → Authorized domains → Add domain: ayurveez-pg.vercel.app, ${websiteDomain.replace(/^https?:\/\//, '')}, and any other division website domain (e.g. ayurveez.vercel.app).`}
+            title="Assign Merchant Access & Firebase Authorized Domains"
+            body={`In Settings & Staff add the Gmail of the ${bizName} admin with role finance_admin scoped to "${bizName}". In Firebase Console → predictive-buffer-13zd3 → Authentication → Authorized domains, add ayurveez-pg.vercel.app and ${websiteHost}.`}
           />
           <StepCard
             num={5}
-            title="Deploy Both Apps & Test Once"
-            body={`Publish/deploy ${websiteDomain.replace(/^https?:\/\//, '')} after pasting the prompt in AI Studio. Then click a Buy Now button to confirm the permanent ${bizName} checkout screen, and click Hamburger Menu → Payment Gateway from the website's Admin Dashboard to verify orders directly.`}
+            title="Redeploy Both Apps & Click Send Test Webhook"
+            body={`Redeploy both Vercel projects so the new env vars take effect. Then click "Send Test Webhook" above — you should see HTTP 200 and the test event immediately inside ${websiteHost}'s webhook feed.`}
           />
         </div>
       </section>

@@ -191,6 +191,7 @@ export async function saveBusinessDivision(input: {
   bankIfsc?: string;
   bankName?: string;
   bankBranch?: string;
+  webhookUrl?: string;
   isDefault?: boolean;
   active?: boolean;
 }): Promise<BusinessDivision> {
@@ -226,6 +227,9 @@ export async function saveBusinessDivision(input: {
       bankIfsc: (input.bankIfsc ?? '').trim().toUpperCase().slice(0, 20),
       bankName: (input.bankName ?? '').trim().slice(0, 100),
       bankBranch: (input.bankBranch ?? '').trim().slice(0, 120),
+      webhookUrl: /^https:\/\//i.test((input.webhookUrl ?? '').trim())
+        ? (input.webhookUrl ?? '').trim().slice(0, 500)
+        : '',
       isDefault: input.isDefault ?? prev?.isDefault ?? false,
       active: input.active ?? (prev ? prev.active : true),
       createdAt: prev ? prev.createdAt : now,

@@ -99,7 +99,7 @@ service cloud.firestore {
           'logoUrl', 'contactEmail', 'contactPhone',
           'upiId', 'payeeName', 'qrImageUrl',
           'bankAccountName', 'bankAccountNumber', 'bankIfsc', 'bankName', 'bankBranch',
-          'isDefault', 'active', 'createdAt', 'updatedAt'
+          'webhookUrl', 'isDefault', 'active', 'createdAt', 'updatedAt'
         ])
         && isReqStr(d, 'id', 2, 80) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
         && isReqStr(d, 'slug', 2, 80) && d.slug.matches('^[a-z0-9\\-]+$')
@@ -119,6 +119,7 @@ service cloud.firestore {
         && isValidStr(d, 'bankIfsc', 20)
         && isValidStr(d, 'bankName', 100)
         && isValidStr(d, 'bankBranch', 120)
+        && isValidStr(d, 'webhookUrl', 500)
         && (!('isDefault' in d) || d.isDefault is bool)
         && d.active is bool
         && isReqStr(d, 'createdAt', 1, 40)
