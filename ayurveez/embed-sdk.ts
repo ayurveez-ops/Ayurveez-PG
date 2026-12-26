@@ -55,7 +55,8 @@ export function buildEmbedSdkScript(): string {
     };
 
     var iframe = doc.createElement('iframe');
-    iframe.src = baseUrl + '/pay/' + encodeURIComponent(orderId) + '?embed=1';
+    var orderToken = String(opts.orderToken || opts.token || '').trim();
+    iframe.src = baseUrl + '/pay/' + encodeURIComponent(orderId) + '?embed=1' + (orderToken ? '&t=' + encodeURIComponent(orderToken) : '');
     iframe.style.cssText = 'width:100%;height:100%;border:0;display:block;';
     iframe.setAttribute('allow', 'clipboard-write');
 

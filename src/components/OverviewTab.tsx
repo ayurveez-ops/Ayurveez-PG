@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, ExternalLink, Info } from 'lucide-react';
 import { apiFetch } from '../api';
 import { formatDateTime, formatInr, formatInrExact, statusDisplay } from '../format';
-import type { MerchantPublic, OrderStatus, PaymentLink, PublicOrder, SummaryStats } from '../types';
+import type { MerchantProfile, MerchantPublic, OrderStatus, PaymentLink, PublicOrder, SummaryStats } from '../types';
 
 interface RecentOrderRow {
   id: string;
@@ -17,6 +17,7 @@ interface RecentOrderRow {
 
 interface OverviewTabProps {
   merchant: MerchantPublic;
+  merchants: MerchantProfile[];
   stats: SummaryStats;
   links: PaymentLink[];
   recentOrders: RecentOrderRow[];
@@ -27,6 +28,7 @@ interface OverviewTabProps {
 
 export function OverviewTab({
   merchant,
+  merchants,
   stats,
   links,
   recentOrders,
@@ -34,14 +36,41 @@ export function OverviewTab({
   onViewOrder,
   onNavigateTab
 }: OverviewTabProps) {
+  const defaultMerchantId = merchants.find((m) => m.isDefault)?.id || merchants[0]?.id || '';
+  const [selectedMerchantId, setSelectedMerchantId] = useState<string>(defaultMerchantId);
   const [selectedLinkId, setSelectedLinkId] = useState<string>('custom');
   const [title, setTitle] = useState('Ayurveez Order');
   const [amount, setAmount] = useState('1');
+  const [allowCod, setAllowCod] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedMerchantId && defaultMerchantId) {
+      setSelectedMerchantId(defaultMerchantId);
+    } else if (selectedMerchantId && merchants.length > 0 && !merchants.some((m) => m.id === selectedMerchantId)) {
+      setSelectedMerchantId(defaultMerchantId);
+    }
+  }, [merchants, defaultMerchantId, selectedMerchantId]);
+
+  const activeMerchant = merchants.find((m) => m.id === selectedMerchantId) || null;
+  const activeUpi = activeMerchant?.upiId || merchant.upiId;
+
+  function handleSelectLink(nextLinkId: string) {
+    setSelectedLinkId(nextLinkId);
+    if (nextLinkId !== 'custom') {
+      const link = links.find((l) => l.id === nextLinkId);
+      if (link) {
+        if (link.merchantId) setSelectedMerchantId(link.merchantId);
+        setAllowCod(Boolean(link.allowCod));
+      }
+    } else {
+      setAllowCod(false);
+    }
+  }
 
   async function handleCreateCheckout(e: FormEvent) {
     e.preventDefault();
@@ -52,13 +81,17 @@ export function OverviewTab({
         selectedLinkId !== 'custom'
           ? {
               linkId: selectedLinkId,
+              merchantId: selectedMerchantId || undefined,
+              allowCod,
               customerName,
               customerEmail,
               customerPhone
             }
           : {
+              merchantId: selectedMerchantId || undefined,
               title: title.trim() || 'Ayurveez Order',
               amount,
+              allowCod,
               customerName,
               customerEmail,
               customerPhone
@@ -77,7 +110,7 @@ export function OverviewTab({
 
   return (
     <div className="space-y-6">
-      {/* KPI Grid (flat single-level elevation) */}
+      {/* KPI Grid */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-xs font-medium text-slate-500">Total Collected</p>
@@ -116,7 +149,7 @@ export function OverviewTab({
             <div>
               <h2 className="text-base font-semibold text-slate-900">Create Live Checkout</h2>
               <p className="mt-0.5 text-sm text-slate-500">
-                Generate a single-use UPI QR code linked to <span className="font-mono text-xs text-slate-700">{merchant.upiId}</span>.
+                Generate a single-use UPI QR code linked to <span className="font-mono text-xs text-slate-700">{activeUpi}</span>.
               </p>
             </div>
             <button
@@ -124,28 +157,50 @@ export function OverviewTab({
               onClick={() => onNavigateTab('settings')}
               className="whitespace-nowrap shrink-0 text-xs font-medium text-[#0F5132] hover:underline"
             >
-              Edit UPI ID
+              Manage Merchants
             </button>
           </div>
 
           <form onSubmit={handleCreateCheckout} className="mt-5 space-y-4">
-            <div>
-              <label htmlFor="checkout-preset" className="block text-xs font-medium text-slate-700">
-                Select Product Link or Custom Amount
-              </label>
-              <select
-                id="checkout-preset"
-                value={selectedLinkId}
-                onChange={(e) => setSelectedLinkId(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F5132] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/15"
-              >
-                <option value="custom">Custom amount</option>
-                {links.map((link) => (
-                  <option key={link.id} value={link.id}>
-                    {link.title} — {formatInrExact(link.amountPaise)}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="checkout-merchant" className="block text-xs font-medium text-slate-700">
+                  Merchant Account
+                </label>
+                <select
+                  id="checkout-merchant"
+                  value={selectedMerchantId}
+                  onChange={(e) => setSelectedMerchantId(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F5132] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/15"
+                >
+                  {merchants.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.businessName} ({m.upiId})
+                    </option>
+                  ))}
+                  {merchants.length === 0 && (
+                    <option value="">{merchant.businessName} ({merchant.upiId})</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="checkout-preset" className="block text-xs font-medium text-slate-700">
+                  Product Link or Custom Amount
+                </label>
+                <select
+                  id="checkout-preset"
+                  value={selectedLinkId}
+                  onChange={(e) => handleSelectLink(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F5132] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/15"
+                >
+                  <option value="custom">Custom amount</option>
+                  {links.map((link) => (
+                    <option key={link.id} value={link.id}>
+                      {link.title} — {formatInrExact(link.amountPaise)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {selectedLinkId === 'custom' && (
@@ -223,20 +278,32 @@ export function OverviewTab({
               </div>
             </div>
 
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={allowCod}
+                onChange={(e) => setAllowCod(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#0F5132] focus:ring-[#0F5132]"
+              />
+              Enable Cash on Delivery (COD) for this checkout only
+            </label>
+
             {error && (
               <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#B91C1C]" role="alert">
                 {error}
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-[#0F5132] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B3E26] disabled:opacity-60"
-            >
-              {submitting ? 'Generating QR...' : 'Open Live Checkout'}
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            <div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-[#0F5132] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B3E26] disabled:opacity-60"
+              >
+                {submitting ? 'Generating QR...' : 'Open Live Checkout'}
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
           </form>
         </section>
 
@@ -249,15 +316,15 @@ export function OverviewTab({
             <ol className="mt-4 space-y-3 text-sm text-slate-600">
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-semibold text-slate-400">01</span>
-                <span>Replace the default UPI ID with your real bank/business VPA in Settings.</span>
+                <span>Pick a merchant brand (Ayurveez BAMS, Healthcare, Connect, or your custom brand) — each keeps its own UPI ID, email, and mobile.</span>
               </li>
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-semibold text-slate-400">02</span>
-                <span>Customers scan the NPCI-standard QR and pay directly into your bank account with zero gateway fees.</span>
+                <span>Customers scan the inline QR or tap GPay / PhonePe / Paytm / BHIM directly and pay into your bank account with zero fees.</span>
               </li>
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-semibold text-slate-400">03</span>
-                <span>Confirm orders via manual UTR review, CSV statement upload, or a live SMS/email forwarder hitting <span className="font-mono text-xs">/api/observers/ingest</span> on an always-on HTTPS host.</span>
+                <span>COD stays hidden unless you check it for that specific order or link. Verify payments via UTR review, CSV upload, or observer alerts.</span>
               </li>
             </ol>
           </div>

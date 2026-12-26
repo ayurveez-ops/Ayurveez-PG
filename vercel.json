@@ -5,9 +5,21 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
+    "api/notify-email.ts": {
+      "maxDuration": 20,
+      "includeFiles": "api/lib/**"
+    },
+    "api/rate-check.ts": {
+      "maxDuration": 10,
+      "includeFiles": "api/lib/**"
+    },
+    "api/qr.ts": {
+      "maxDuration": 10,
+      "includeFiles": "ayurveez/**"
+    },
     "api/index.ts": {
       "maxDuration": 30,
-      "includeFiles": "ayurveez/**"
+      "includeFiles": "{ayurveez/**,api/lib/**}"
     },
     "api/sdk.ts": {
       "maxDuration": 10,
@@ -18,6 +30,18 @@
     {
       "source": "/ayurveez-pay.js",
       "destination": "/api/sdk"
+    },
+    {
+      "source": "/api/notify-email",
+      "destination": "/api/notify-email"
+    },
+    {
+      "source": "/api/rate-check",
+      "destination": "/api/rate-check"
+    },
+    {
+      "source": "/api/qr",
+      "destination": "/api/qr"
     },
     {
       "source": "/api/(.*)",

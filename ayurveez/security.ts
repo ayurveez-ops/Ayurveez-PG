@@ -141,3 +141,60 @@ export function isSafeReturnUrl(raw: unknown): string | null {
   } catch {}
   return null;
 }
+
+export interface OrderTokenPayload {
+  id: string;
+  orderRef: string;
+  title: string;
+  amountPaise: number;
+  allowCod: boolean;
+  expiresAt: string;
+  createdAt: string;
+  returnUrl: string | null;
+  merchant: {
+    id: string;
+    businessName: string;
+    payeeName: string;
+    upiId: string;
+    supportEmail: string;
+    supportPhone: string;
+    allowUpi: boolean;
+  };
+}
+
+/** Sign a compact checkout order snapshot so stateless serverless instances can rehydrate it reliably. */
+export function signOrderToken(payload: OrderTokenPayload, secret: string): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+/** Verify and decode a signed checkout order token in constant time. */
+export function verifyOrderToken(token: unknown, secret: string): OrderTokenPayload | null {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  if (!data || !sig || data.length > 8192) return null;
+  const expectedSig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  if (!safeCompare(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as OrderTokenPayload;
+    if (
+      !parsed ||
+      typeof parsed.id !== 'string' ||
+      typeof parsed.orderRef !== 'string' ||
+      typeof parsed.title !== 'string' ||
+      !Number.isSafeInteger(parsed.amountPaise) ||
+      parsed.amountPaise < 100 ||
+      !parsed.merchant ||
+      typeof parsed.merchant.upiId !== 'string'
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+

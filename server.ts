@@ -23,8 +23,61 @@ expiryInterval.unref();
 const httpServer = http.createServer(app);
 
 if (!isProduction) {
+  // In middlewareMode with HMR/WebSocket disabled, Vite 8's built-in /@vite/client
+  // still attempts wss://<host>:24678 and throws an uncaught WebSocket rejection.
+  // Serve a compatible no-WS client preserving CSS style injection for Tailwind v4.
+  app.get('/@vite/client', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(`
+const sheetsMap = new Map();
+export class ErrorOverlay extends HTMLElement {}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {}
+  };
+}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (typeof url !== 'string' || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const hashIdx = url.indexOf('#');
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const queryIdx = withoutHash.indexOf('?');
+  const search = queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : '';
+  return pathname + '?' + queryToInject + (search ? '&' + search : '') + hash;
+}
+`);
+  });
+
   const vite = await createViteServer({
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'spa'
   });
   app.use(vite.middlewares);

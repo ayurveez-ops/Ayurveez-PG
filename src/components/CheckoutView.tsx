@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,6 +9,9 @@ import {
   Copy,
   ExternalLink,
   Lock,
+  Mail,
+  MessageCircle,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Truck,
@@ -20,6 +23,7 @@ import type { PublicOrder } from '../types';
 
 interface CheckoutViewProps {
   orderId: string;
+  orderToken?: string;
   embed?: boolean;
   onClose?: () => void;
   onOrderUpdated?: () => void;
@@ -105,7 +109,23 @@ function BhimMark() {
   );
 }
 
-export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }: CheckoutViewProps) {
+function readLaunchedFlag(id: string): boolean {
+  try {
+    return window.sessionStorage.getItem(`ayz_launched_${id}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeLaunchedFlag(id: string) {
+  try {
+    window.sessionStorage.setItem(`ayz_launched_${id}`, '1');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function CheckoutView({ orderId, orderToken, embed = false, onClose, onOrderUpdated }: CheckoutViewProps) {
   const [order, setOrder] = useState<PublicOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -115,16 +135,41 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<'upi' | 'amount' | 'ref' | 'uri' | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(0);
+  const [qrFailed, setQrFailed] = useState(false);
+  const [qrRetryNonce, setQrRetryNonce] = useState(0);
+  const [upiAppLaunched, setUpiAppLaunched] = useState<boolean>(() => readLaunchedFlag(orderId));
+  const [returnedFromApp, setReturnedFromApp] = useState(false);
   const clientEnv = detectClientEnv();
+
+  const activeToken = orderToken || order?.orderToken || '';
+
+  const tokenQuery = useMemo(() => {
+    return activeToken ? `?t=${encodeURIComponent(activeToken)}` : '';
+  }, [activeToken]);
+
+  const tokenHeaders = useMemo<Record<string, string>>(() => {
+    const headers: Record<string, string> = {};
+    if (activeToken) headers['X-Order-Token'] = activeToken;
+    return headers;
+  }, [activeToken]);
+
+  useEffect(() => {
+    setUpiAppLaunched(readLaunchedFlag(orderId));
+    setReturnedFromApp(false);
+    setQrFailed(false);
+  }, [orderId]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}`)
+    const qs = orderToken ? `?t=${encodeURIComponent(orderToken)}` : '';
+    const hdrs: Record<string, string> = orderToken ? { 'X-Order-Token': orderToken } : {};
+    apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}${qs}`, { headers: hdrs })
       .then((data) => {
         if (!active) return;
         setOrder(data);
+        setQrFailed(false);
         setRemainingMs(new Date(data.expiresAt).getTime() - Date.now());
       })
       .catch((err) => {
@@ -137,6 +182,22 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
     return () => {
       active = false;
     };
+  }, [orderId, orderToken]);
+
+  // Detect customer returning to the checkout page after switching to GPay / PhonePe / Paytm / BHIM
+  useEffect(() => {
+    function handleReturn() {
+      if (document.visibilityState === 'visible' && readLaunchedFlag(orderId)) {
+        setUpiAppLaunched(true);
+        setReturnedFromApp(true);
+      }
+    }
+    document.addEventListener('visibilitychange', handleReturn);
+    window.addEventListener('focus', handleReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReturn);
+      window.removeEventListener('focus', handleReturn);
+    };
   }, [orderId]);
 
   useEffect(() => {
@@ -147,7 +208,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       const left = new Date(order.expiresAt).getTime() - Date.now();
       setRemainingMs(left);
       if (left <= 0) {
-        apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}`)
+        apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}${tokenQuery}`, { headers: tokenHeaders })
           .then((fresh) => {
             setOrder(fresh);
             onOrderUpdated?.();
@@ -156,10 +217,10 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [order, orderId, onOrderUpdated]);
+  }, [order, orderId, tokenQuery, tokenHeaders, onOrderUpdated]);
 
   useEffect(() => {
-    const es = new EventSource(`/api/public/orders/${encodeURIComponent(orderId)}/events`);
+    const es = new EventSource(`/api/public/orders/${encodeURIComponent(orderId)}/events${tokenQuery}`);
     const handleStatus = (event: MessageEvent) => {
       try {
         const update = JSON.parse(event.data) as {
@@ -210,7 +271,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       es.removeEventListener('status', handleStatus);
       es.close();
     };
-  }, [orderId, embed, onOrderUpdated]);
+  }, [orderId, tokenQuery, embed, onOrderUpdated]);
 
   // Lightweight polling fallback for serverless hosts (e.g. Vercel) where SSE streams time out
   useEffect(() => {
@@ -218,7 +279,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       return;
     }
     const poll = window.setInterval(() => {
-      apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}`)
+      apiFetch<PublicOrder>(`/api/public/orders/${encodeURIComponent(orderId)}${tokenQuery}`, { headers: tokenHeaders })
         .then((fresh) => {
           setOrder((prev) => {
             if (!prev) return fresh;
@@ -230,7 +291,13 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
         .catch(() => {});
     }, 5000);
     return () => window.clearInterval(poll);
-  }, [order?.status, orderId, onOrderUpdated]);
+  }, [order?.status, orderId, tokenQuery, tokenHeaders, onOrderUpdated]);
+
+  function handleUpiLaunch() {
+    writeLaunchedFlag(orderId);
+    setUpiAppLaunched(true);
+    setReturnedFromApp(false);
+  }
 
   async function copyValue(key: 'upi' | 'amount' | 'ref' | 'uri', value: string) {
     try {
@@ -254,9 +321,10 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
     setSubmittingUtr(true);
     try {
       const res = await apiFetch<{ order: PublicOrder; autoMatched: boolean; message: string }>(
-        `/api/public/orders/${encodeURIComponent(orderId)}/utr`,
+        `/api/public/orders/${encodeURIComponent(orderId)}/utr${tokenQuery}`,
         {
           method: 'POST',
+          headers: tokenHeaders,
           body: JSON.stringify({ utr: cleaned })
         }
       );
@@ -276,8 +344,11 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
     setSubmittingCod(true);
     try {
       const res = await apiFetch<{ order: PublicOrder }>(
-        `/api/public/orders/${encodeURIComponent(orderId)}/cod`,
-        { method: 'POST' }
+        `/api/public/orders/${encodeURIComponent(orderId)}/cod${tokenQuery}`,
+        {
+          method: 'POST',
+          headers: tokenHeaders
+        }
       );
       setOrder(res.order);
       setFeedback({ kind: 'success', text: 'Order confirmed with Cash on Delivery.' });
@@ -332,9 +403,18 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       ] as const)
     : [];
 
+  const allowCodForOrder = Boolean(order?.allowCod);
+  const supportPhone = order?.merchant.supportPhone || '8271890090';
+  const supportEmail = order?.merchant.supportEmail || 'ayurveez@gmail.com';
+  const fallbackQrUrl = order
+    ? `/api/public/orders/${encodeURIComponent(order.id)}/qr.svg${tokenQuery}${tokenQuery ? '&' : '?'}v=${qrRetryNonce}`
+    : '';
+  const qrSrc = order?.qrDataUrl || fallbackQrUrl;
+
   const bodyNode = loading ? (
-    <div className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-xl">
-      <p className="text-sm text-slate-500">Preparing secure checkout...</p>
+    <div className="mx-auto w-full max-w-md bg-white p-10 text-center sm:rounded-2xl sm:border sm:border-slate-200 sm:shadow-xl">
+      <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-[#0F5132]/20 border-t-[#0F5132]" />
+      <p className="mt-3 text-sm font-medium text-slate-600">Loading secure checkout...</p>
     </div>
   ) : error || !order ? (
     <div className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xl">
@@ -360,13 +440,13 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
       )}
     </div>
   ) : (
-    <div className="mx-auto flex w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl md:grid md:max-h-[calc(100dvh-2rem)] md:grid-cols-[260px_1fr]">
-      {/* Left Official Merchant Summary Rail (Razorpay Checkout style) */}
-      <aside className="flex flex-col justify-between bg-[#0B291E] px-5 py-4 text-white md:p-6">
+    <div className="mx-auto flex min-h-dvh w-full max-w-[780px] flex-col overflow-hidden bg-white sm:min-h-0 sm:rounded-2xl sm:border sm:border-slate-200/90 sm:shadow-2xl md:grid md:max-h-[calc(100dvh-2rem)] md:grid-cols-[260px_1fr]">
+      {/* Official Razorpay-style Header (Compact Full-Bleed Mobile Bar + Left Desktop Rail) */}
+      <aside className="flex flex-col justify-between bg-[#0B291E] px-4 py-3.5 text-white sm:px-5 sm:py-4 md:p-6">
         <div>
-          <div className="flex items-center justify-between gap-2 md:block">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 font-display text-sm font-bold text-white ring-1 ring-white/25">
+          <div className="flex items-center justify-between gap-3 md:block">
+            <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 font-display text-sm font-bold text-white ring-1 ring-white/25 md:h-10 md:w-10 md:rounded-xl">
                 {merchantInitials}
               </div>
               <div className="min-w-0">
@@ -374,26 +454,46 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                   {order.merchant.businessName}
                 </p>
                 <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-100/80">
-                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-                  Verified UPI Merchant
+                  <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-300 md:h-3.5 md:w-3.5" />
+                  <span className="truncate">Verified Business</span>
                 </p>
               </div>
             </div>
 
-            {onClose && (
-              <button
-                type="button"
-                onClick={handleDismiss}
-                className="rounded-lg p-1.5 text-emerald-100/80 transition-colors hover:bg-white/10 hover:text-white md:hidden"
-                aria-label="Close checkout"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            )}
+            {/* Mobile right-aligned amount + close button (Razorpay Checkout mobile signature) */}
+            <div className="flex shrink-0 items-center gap-2 md:hidden">
+              <div className="text-right">
+                <p className="font-display text-lg font-semibold leading-none tracking-tight text-white tabular-nums">
+                  {formatInrExact(order.amountPaise)}
+                </p>
+                {order.status === 'pending' && (
+                  <p className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] font-medium text-emerald-200 tabular-nums">
+                    <Clock className="h-2.5 w-2.5" />
+                    {formatRemaining(remainingMs)}
+                  </p>
+                )}
+              </div>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={handleDismiss}
+                  className="rounded-lg p-1.5 text-emerald-100/80 transition-colors hover:bg-white/10 hover:text-white"
+                  aria-label="Close checkout"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Price Summary Card */}
-          <div className="mt-4 rounded-xl bg-white/10 p-3.5 ring-1 ring-white/15 md:mt-6 md:p-4">
+          {/* Mobile compact order strip */}
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px] text-emerald-100/80 md:hidden">
+            <span className="truncate font-medium text-white/95">{order.title}</span>
+            <span className="shrink-0 font-mono text-[10px] text-emerald-200/80">{order.orderRef}</span>
+          </div>
+
+          {/* Desktop Price Summary Card */}
+          <div className="mt-6 hidden rounded-xl bg-white/10 p-4 ring-1 ring-white/15 md:block">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium uppercase tracking-wider text-emerald-100/75">
                 Price Summary
@@ -407,13 +507,13 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                 {copiedKey === 'amount' ? 'Copied' : 'Copy'}
               </button>
             </div>
-            <p className="mt-1 font-display text-2xl font-semibold tracking-tight text-white tabular-nums md:text-[30px]">
+            <p className="mt-1 font-display text-[30px] font-semibold tracking-tight text-white tabular-nums">
               {formatInrExact(order.amountPaise)}
             </p>
             <p className="mt-1 truncate text-xs text-emerald-100/80">{order.title}</p>
           </div>
 
-          {/* Compact Order Metadata */}
+          {/* Desktop Order Metadata */}
           <dl className="mt-3 hidden space-y-2 border-t border-white/10 pt-3.5 text-xs md:block">
             <div className="flex items-center justify-between gap-2">
               <dt className="text-emerald-100/65">Order Ref</dt>
@@ -435,30 +535,25 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
           </dl>
         </div>
 
-        {/* Bottom Trust Line */}
+        {/* Desktop Trust Footer */}
         <div className="mt-4 hidden border-t border-white/10 pt-3.5 text-[11px] text-emerald-100/70 md:block">
           <p className="flex items-center gap-1.5 font-medium text-emerald-100/90">
             <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
             Direct Bank-to-Bank UPI
           </p>
-          <p className="mt-1 truncate text-emerald-100/60">{order.merchant.supportEmail}</p>
+          <p className="mt-1 truncate text-emerald-100/70">{supportEmail}</p>
+          <p className="mt-0.5 truncate font-mono text-[10px] text-emerald-100/55">+91 {supportPhone}</p>
         </div>
       </aside>
 
-      {/* Right Payment Options Panel */}
+      {/* Right / Main Payment Options Panel */}
       <section className="flex min-w-0 flex-1 flex-col bg-white md:overflow-y-auto">
-        {/* Panel Top Bar */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3">
+        {/* Panel Top Bar (no Full Page button anywhere) */}
+        <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-2.5 sm:px-5 sm:py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-sm font-semibold text-slate-900">
+            <h2 className="truncate text-[13px] font-semibold text-slate-900 sm:text-sm">
               {order.status === 'pending' ? 'Payment Options' : 'Payment Status'}
             </h2>
-            {order.status === 'pending' && (
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-slate-500 tabular-nums md:hidden">
-                <Clock className="h-3 w-3" />
-                {formatRemaining(remainingMs)}
-              </span>
-            )}
           </div>
           <div className="flex items-center gap-1.5">
             {(() => {
@@ -467,25 +562,14 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                 return (
                   <a
                     href={safeUrl}
-                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-[#0F5132] hover:bg-slate-50"
+                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-[#0F5132] hover:bg-slate-50"
                   >
                     Return
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 );
               }
-              return (
-                <a
-                  href={`/pay/${encodeURIComponent(order.id)}`}
-                  target={onClose || clientEnv.isInIframe ? '_blank' : undefined}
-                  rel={onClose || clientEnv.isInIframe ? 'noopener noreferrer' : undefined}
-                  className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                  title="Open standalone checkout page"
-                >
-                  Full Page
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              );
+              return null;
             })()}
             {onClose && (
               <button
@@ -500,8 +584,8 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
           </div>
         </div>
 
-        {/* Main Scrollable Content */}
-        <div className="flex-1 px-5 py-4">
+        {/* Main Content */}
+        <div className="flex-1 px-4 py-3.5 sm:px-5 sm:py-4">
           {order.status === 'paid' && (
             <div className="py-8 text-center">
               <CheckCircle2 className="mx-auto h-12 w-12 text-[#15803D]" />
@@ -534,7 +618,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
               <AlertCircle className="mx-auto h-12 w-12 text-[#B91C1C]" />
               <h3 className="mt-3 font-display text-xl font-semibold text-slate-900">Payment Not Verified</h3>
               <p className="mx-auto mt-1 max-w-sm text-sm text-slate-500">
-                We could not confirm this transfer in bank records. Contact {order.merchant.supportEmail} with reference{' '}
+                We could not confirm this transfer in bank records. Contact {supportEmail} or +91 {supportPhone} with reference{' '}
                 <span className="font-mono font-medium text-slate-800">{order.orderRef}</span>.
               </p>
             </div>
@@ -551,15 +635,28 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
           )}
 
           {order.status === 'reviewing' && (
-            <div className="py-6">
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+            <div className="py-5 sm:py-6">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-4">
                 <div className="flex items-start gap-3">
                   <Clock className="mt-0.5 h-5 w-5 shrink-0 text-[#B45309]" />
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-900">UTR Submitted — Awaiting Verification</h3>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                      Recorded UTR <span className="font-mono font-semibold text-slate-900 tabular-nums">{order.utr}</span>. This page updates automatically once verified by bank alert, statement CSV, or merchant approval.
+                    <h3 className="text-sm font-semibold text-slate-900">Payment Verification Pending</h3>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                      We have received your UTR{' '}
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">{order.utr}</span>.
+                      Your payment verification is pending and we will inform you within{' '}
+                      <span className="font-semibold text-slate-900">3–6 hours</span> via your email or WhatsApp.
                     </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                      <span className="inline-flex items-center gap-1">
+                        <Mail className="h-3.5 w-3.5 text-[#0F5132]" />
+                        {supportEmail}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <MessageCircle className="h-3.5 w-3.5 text-[#0F5132]" />
+                        +91 {supportPhone}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -568,46 +665,68 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
           )}
 
           {order.status === 'pending' && order.merchant.allowUpi && (
-            <div className="space-y-3.5">
-              {/* Compact iframe / placeholder notices */}
-              {clientEnv.isInIframe && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/75 px-3 py-1.5 text-[11px] text-slate-700">
-                  <span className="truncate">Preview frame may block app switching.</span>
-                  <a
-                    href={`/pay/${encodeURIComponent(order.id)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 font-semibold text-[#0F5132] hover:underline"
-                  >
-                    Open tab
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
+            <div className="space-y-3">
+              {/* Post-payment / return-from-UPI-app verification banner */}
+              {(upiAppLaunched || returnedFromApp) && (
+                <div
+                  className="rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-3 text-slate-800"
+                  role="status"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">
+                        {returnedFromApp ? 'Welcome back — payment verification pending' : 'Payment verification pending'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-700">
+                        If you completed the payment in your UPI app, we will verify it and inform you within{' '}
+                        <span className="font-semibold text-slate-900">3–6 hours</span> via your email or WhatsApp. You can also enter your 12-digit UTR below for faster verification.
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {order.merchant.upiId.trim().toLowerCase() === 'yourname@upi' && (
-                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
-                  Set your real UPI ID in Settings before collecting live payments.
-                </p>
-              )}
-
-              {/* Recommended UPI QR Row (compact side-by-side so it fits above the fold) */}
-              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5">
-                <div className="flex flex-col items-center gap-3.5 sm:flex-row sm:items-center">
-                  <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2 shadow-sm">
-                    <img
-                      src={`/api/public/orders/${encodeURIComponent(order.id)}/qr.svg`}
-                      alt={`UPI QR code for ${formatInrExact(order.amountPaise)} to ${order.merchant.upiId}`}
-                      width={136}
-                      height={136}
-                      className="h-[136px] w-[136px] object-contain"
-                    />
+              {/* Recommended UPI QR Section (compact Razorpay-style row) */}
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 sm:p-3.5">
+                <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center sm:gap-3.5">
+                  <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-1.5 shadow-sm sm:p-2">
+                    {!qrFailed ? (
+                      <img
+                        src={qrSrc}
+                        alt=""
+                        aria-label="UPI payment QR code"
+                        width={136}
+                        height={136}
+                        onError={() => setQrFailed(true)}
+                        className="block h-[132px] w-[132px] object-contain sm:h-[136px] sm:w-[136px]"
+                      />
+                    ) : (
+                      <div className="flex h-[132px] w-[132px] flex-col items-center justify-center gap-2 rounded bg-slate-50 p-2 text-center sm:h-[136px] sm:w-[136px]">
+                        <p className="text-[11px] font-medium text-slate-600">QR unavailable</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQrFailed(false);
+                            setQrRetryNonce((n) => n + 1);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Retry
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="min-w-0 flex-1 text-center sm:text-left">
+                  <div className="min-w-0 w-full flex-1 text-center sm:text-left">
                     <p className="text-xs font-semibold text-slate-900">Scan with any UPI App</p>
                     <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
-                      Open GPay, PhonePe, Paytm, or BHIM on your phone and scan this QR code.
+                      GPay, PhonePe, Paytm, or BHIM supported. Pay exact amount{' '}
+                      <span className="font-mono font-medium text-slate-700 tabular-nums">
+                        {formatInrExact(order.amountPaise)}
+                      </span>
+                      .
                     </p>
 
                     <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
@@ -633,10 +752,6 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                         {copiedKey === 'uri' ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
                         {copiedKey === 'uri' ? 'UPI link copied' : 'Copy UPI link'}
                       </button>
-                      <span className="hidden text-[11px] text-slate-400 sm:inline">•</span>
-                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                        {formatInrExact(order.amountPaise)}
-                      </span>
                     </div>
                   </div>
                 </div>
@@ -646,6 +761,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
               <div className="space-y-2">
                 <a
                   href={order.intents.generic}
+                  onClick={handleUpiLaunch}
                   className="flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-lg bg-[#0F5132] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B3E26]"
                 >
                   <span className="inline-flex items-center gap-2">
@@ -660,7 +776,8 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                     <a
                       key={app.id}
                       href={app.href}
-                      className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-[#0F5132]/40 hover:bg-slate-50"
+                      onClick={handleUpiLaunch}
+                      className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-2.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[#0F5132]/40 hover:bg-slate-50 active:bg-slate-100 sm:py-2"
                     >
                       {app.mark}
                       <span>{app.label}</span>
@@ -669,7 +786,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                 </div>
               </div>
 
-              {/* Compact Inline UTR Verification Form */}
+              {/* Inline UTR Verification Form */}
               <form onSubmit={handleUtrSubmit} className="rounded-xl border border-slate-200 bg-white p-3">
                 <label htmlFor="utr-input" className="block text-xs font-semibold text-slate-900">
                   Already paid? Enter 12-digit UTR
@@ -695,13 +812,13 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
                 </div>
               </form>
 
-              {/* Cash on Delivery Row */}
-              {order.merchant.allowCod && (
+              {/* Cash on Delivery — strictly shown only when enabled on THIS checkout */}
+              {allowCodForOrder && (
                 <button
                   type="button"
                   disabled={submittingCod}
                   onClick={handleSelectCod}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 sm:py-2"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Truck className="h-3.5 w-3.5 text-slate-500" />
@@ -713,7 +830,7 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
             </div>
           )}
 
-          {order.status === 'pending' && !order.merchant.allowUpi && order.merchant.allowCod && (
+          {order.status === 'pending' && !order.merchant.allowUpi && allowCodForOrder && (
             <div className="space-y-4 py-8 text-center">
               <p className="text-sm text-slate-600">UPI is currently disabled for this merchant. Place your order as Cash on Delivery.</p>
               <button
@@ -742,12 +859,15 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
         </div>
 
         {/* Footer Security Line */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-2.5 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-4 py-2.5 text-[11px] text-slate-500 sm:px-5">
           <span className="inline-flex items-center gap-1">
             <Lock className="h-3 w-3 text-[#0F5132]" />
             Secured by <span className="font-semibold text-slate-700">Ayurveez Pay</span>
           </span>
-          <span className="truncate font-mono text-[10px] text-slate-400">{order.orderRef}</span>
+          <span className="truncate font-mono text-[10px] text-slate-500 md:text-slate-400">
+            <span className="md:hidden">+91 {supportPhone}</span>
+            <span className="hidden md:inline">{order.orderRef}</span>
+          </span>
         </div>
       </section>
     </div>
@@ -756,19 +876,19 @@ export function CheckoutView({ orderId, embed = false, onClose, onOrderUpdated }
   if (onClose) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
+        className="fixed inset-0 z-50 flex items-stretch justify-center overflow-y-auto bg-slate-950/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Ayurveez Pay Checkout"
       >
-        <div className="my-auto w-full">{bodyNode}</div>
+        <div className="w-full sm:my-auto">{bodyNode}</div>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-dvh items-start justify-center bg-[#F1F4F7] p-3 sm:items-center sm:p-4">
-      <div className="my-auto w-full">{bodyNode}</div>
+    <div className="flex min-h-dvh items-stretch justify-center bg-white p-0 sm:items-center sm:bg-[#F1F4F7] sm:p-4">
+      <div className="w-full sm:my-auto">{bodyNode}</div>
     </div>
   );
 }

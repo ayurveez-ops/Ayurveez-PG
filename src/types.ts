@@ -1,10 +1,26 @@
 export type OrderStatus = 'pending' | 'reviewing' | 'paid' | 'cod' | 'rejected' | 'expired';
 
-export interface MerchantPublic {
+export interface MerchantProfile {
+  id: string;
+  slug: string;
   businessName: string;
   payeeName: string;
   upiId: string;
   supportEmail: string;
+  supportPhone: string;
+  isDefault: boolean;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MerchantPublic {
+  id?: string;
+  businessName: string;
+  payeeName: string;
+  upiId: string;
+  supportEmail: string;
+  supportPhone?: string;
   allowUpi: boolean;
   allowCod: boolean;
   expiryMinutes?: number;
@@ -33,9 +49,11 @@ export interface SummaryStats {
 export interface PaymentLink {
   id: string;
   slug: string;
+  merchantId: string | null;
   title: string;
   description: string;
   amountPaise: number;
+  allowCod: boolean;
   active: boolean;
   createdAt: string;
 }
@@ -49,6 +67,7 @@ export interface PublicOrder {
   currency: string;
   status: OrderStatus;
   method: 'UPI' | 'COD';
+  allowCod: boolean;
   utr: string | null;
   verificationSource: string | null;
   returnUrl: string | null;
@@ -58,6 +77,9 @@ export interface PublicOrder {
   createdAt: string;
   merchant: MerchantPublic;
   upiUri: string;
+  qrDataUrl?: string;
+  orderToken?: string;
+  checkoutUrl?: string;
   intents: {
     generic: string;
     gpay: string;
@@ -83,11 +105,14 @@ export interface AdminOrder {
   id: string;
   orderRef: string;
   linkId: string | null;
+  merchantId: string | null;
+  merchantName?: string;
   title: string;
   amountPaise: number;
   currency: string;
   status: OrderStatus;
   method: 'UPI' | 'COD';
+  allowCod: boolean;
   utr: string | null;
   verificationSource: string | null;
   customerName: string;

@@ -1,0 +1,591 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Primitive Helpers ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedEmail() && request.auth.token.email.lower() == 'ayurveez@gmail.com';
+    }
+
+    function staffDocIdForEmail() {
+      return 'staff_' + request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function staffEmailDocPath() {
+      return /databases/$(database)/documents/users/$(staffDocIdForEmail());
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasEmailStaffProfile() {
+      return isVerifiedEmail() && exists(staffEmailDocPath()) && get(staffEmailDocPath()).data.active == true;
+    }
+
+    function hasStaffProfile() {
+      return hasEmailStaffProfile() || (isVerifiedEmail() && exists(userDocPath()) && get(userDocPath()).data.active == true);
+    }
+
+    function staffRole() {
+      return hasEmailStaffProfile() ? get(staffEmailDocPath()).data.role : get(userDocPath()).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrappedSuperAdmin() || (hasStaffProfile() && staffRole() in ['super_admin', 'finance_admin', 'read_only']);
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (hasStaffProfile() && staffRole() == 'super_admin');
+    }
+
+    function isFinanceOrSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (hasStaffProfile() && staffRole() in ['super_admin', 'finance_admin']);
+    }
+
+    function isValidStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isReqStr(data, key, minLen, maxLen) {
+      return key in data && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
+    }
+
+    function isValidOrderStatus(st) {
+      return st in [
+        'CREATED',
+        'PAYMENT_PENDING',
+        'PAYMENT_VERIFICATION_PENDING',
+        'VERIFIED',
+        'REJECTED',
+        'FAILED',
+        'EXPIRED',
+        'CANCELLED',
+        'REFUND_PENDING',
+        'REFUNDED'
+      ];
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidBusiness(d) {
+      return d.keys().hasAll(['id', 'slug', 'name', 'brandColor', 'logoInitials', 'active', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'slug', 'name', 'tagline', 'description', 'brandColor', 'logoInitials',
+          'logoUrl', 'contactEmail', 'contactPhone',
+          'upiId', 'payeeName', 'qrImageUrl',
+          'bankAccountName', 'bankAccountNumber', 'bankIfsc', 'bankName', 'bankBranch',
+          'isDefault', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'id', 2, 80) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && isReqStr(d, 'slug', 2, 80) && d.slug.matches('^[a-z0-9\\-]+$')
+        && isReqStr(d, 'name', 2, 80)
+        && isValidStr(d, 'tagline', 140)
+        && isValidStr(d, 'description', 400)
+        && isReqStr(d, 'brandColor', 7, 7) && d.brandColor.matches('^#[0-9a-fA-F]{6}$')
+        && isReqStr(d, 'logoInitials', 1, 4)
+        && isValidStr(d, 'logoUrl', 300000)
+        && isValidStr(d, 'contactEmail', 120)
+        && isValidStr(d, 'contactPhone', 24)
+        && isValidStr(d, 'upiId', 100)
+        && isValidStr(d, 'payeeName', 80)
+        && isValidStr(d, 'qrImageUrl', 600)
+        && isValidStr(d, 'bankAccountName', 120)
+        && isValidStr(d, 'bankAccountNumber', 40)
+        && isValidStr(d, 'bankIfsc', 20)
+        && isValidStr(d, 'bankName', 100)
+        && isValidStr(d, 'bankBranch', 120)
+        && (!('isDefault' in d) || d.isDefault is bool)
+        && d.active is bool
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidSettings(d) {
+      return d.keys().hasAll(['centralUpiId', 'centralPayeeName', 'supportWhatsapp', 'supportEmail', 'reservationMinutes', 'cooldownHours', 'updatedAt'])
+        && d.keys().hasOnly([
+          'centralUpiId', 'centralPayeeName', 'qrImageUrl', 'bankAccountName', 'bankAccountNumber',
+          'bankIfsc', 'bankName', 'bankBranch', 'supportWhatsapp', 'supportEmail',
+          'reservationMinutes', 'cooldownHours', 'updatedAt'
+        ])
+        && isReqStr(d, 'centralUpiId', 5, 100)
+        && isReqStr(d, 'centralPayeeName', 2, 80)
+        && isValidStr(d, 'qrImageUrl', 600)
+        && isValidStr(d, 'bankAccountName', 120)
+        && isValidStr(d, 'bankAccountNumber', 40)
+        && isValidStr(d, 'bankIfsc', 20)
+        && isValidStr(d, 'bankName', 100)
+        && isValidStr(d, 'bankBranch', 120)
+        && isReqStr(d, 'supportWhatsapp', 10, 20)
+        && isReqStr(d, 'supportEmail', 3, 120)
+        && d.reservationMinutes is int && d.reservationMinutes >= 5 && d.reservationMinutes <= 180
+        && d.cooldownHours is int && d.cooldownHours >= 1 && d.cooldownHours <= 720
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidUser(d) {
+      return d.keys().hasAll(['email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'uid', 'email', 'displayName', 'role', 'businessIds', 'active', 'createdAt', 'updatedAt'])
+        && isValidStr(d, 'id', 128)
+        && isValidStr(d, 'uid', 128)
+        && isReqStr(d, 'email', 3, 160)
+        && isValidStr(d, 'displayName', 100)
+        && d.role in ['super_admin', 'finance_admin', 'read_only']
+        && (!('businessIds' in d) || (d.businessIds is list && d.businessIds.size() <= 20 && (d.businessIds.size() == 0 || d.businessIds[0] is string)))
+        && d.active is bool
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll(['id', 'businessId', 'name', 'category', 'originalAmountPaise', 'allowCod', 'active', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'businessId', 'name', 'description', 'category', 'originalAmountPaise', 'allowCod', 'active', 'createdAt', 'updatedAt'])
+        && isReqStr(d, 'id', 2, 100) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && isReqStr(d, 'businessId', 2, 80)
+        && isReqStr(d, 'name', 2, 120)
+        && isValidStr(d, 'description', 400)
+        && d.category in ['physical', 'consultation', 'service']
+        && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && d.allowCod is bool
+        && (d.allowCod == false || d.category == 'physical')
+        && d.active is bool
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidAmountReservation(d) {
+      return d.keys().hasAll([
+          'payableAmountPaise', 'originalAmountPaise', 'discountPaise',
+          'orderId', 'orderNumber', 'businessId', 'status',
+          'reservedUntilMs', 'cooldownUntilMs', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'payableAmountPaise', 'originalAmountPaise', 'discountPaise',
+          'orderId', 'orderNumber', 'businessId', 'status',
+          'reservedUntilMs', 'cooldownUntilMs', 'createdAt', 'updatedAt'
+        ])
+        && d.payableAmountPaise is int && d.payableAmountPaise >= 1 && d.payableAmountPaise <= 50000000
+        && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && d.discountPaise is int && d.discountPaise >= 1 && d.discountPaise <= 99
+        && d.payableAmountPaise == d.originalAmountPaise - d.discountPaise
+        && isReqStr(d, 'orderId', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && isReqStr(d, 'businessId', 2, 80)
+        && d.status in ['RESERVED', 'PENDING_VERIFICATION', 'RELEASED']
+        && d.reservedUntilMs is int && d.reservedUntilMs > 0
+        && d.cooldownUntilMs is int && d.cooldownUntilMs >= d.reservedUntilMs
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidOrder(d) {
+      return d.keys().hasAll([
+          'id', 'orderNumber', 'accessToken', 'businessId', 'businessName',
+          'productName', 'productCategory', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'currency', 'customerName', 'customerWhatsapp', 'status',
+          'expiresAtMs', 'cooldownUntilMs', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'orderNumber', 'accessToken', 'businessId', 'businessName', 'productId',
+          'productName', 'productCategory', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'currency', 'customerName', 'customerWhatsapp', 'customerEmail', 'customerUtr',
+          'status', 'expiresAtMs', 'cooldownUntilMs', 'submittedAt',
+          'verifiedAt', 'verifiedByUid', 'verifiedByEmail',
+          'adminBankUtr', 'adminPayerName', 'adminBankCreditTime', 'adminNotes',
+          'rejectionReason', 'bankCreditConfirmed', 'creditAnomaly',
+          'emailStatus', 'emailError', 'emailSentAt', 'emailStatusFor',
+          'refundAmountPaise', 'refundReason', 'refundReference', 'refundedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'id', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && isReqStr(d, 'accessToken', 24, 128)
+        && isReqStr(d, 'businessId', 2, 80)
+        && isReqStr(d, 'businessName', 2, 100)
+        && isValidStr(d, 'productId', 100)
+        && isReqStr(d, 'productName', 1, 140)
+        && d.productCategory in ['physical', 'consultation', 'service']
+        && d.paymentMethod in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
+        && (d.paymentMethod != 'COD' || d.productCategory == 'physical')
+        && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && d.discountPaise is int && d.discountPaise >= 0 && d.discountPaise <= 99
+        && d.payableAmountPaise is int && d.payableAmountPaise == d.originalAmountPaise - d.discountPaise
+        && (d.paymentMethod == 'COD' || (d.discountPaise >= 1 && d.discountPaise <= 99))
+        && d.currency == 'INR'
+        && isReqStr(d, 'customerName', 1, 120)
+        && isReqStr(d, 'customerWhatsapp', 10, 20)
+        && isValidStr(d, 'customerEmail', 160)
+        && isValidStr(d, 'customerUtr', 40)
+        && isValidOrderStatus(d.status)
+        && d.expiresAtMs is int && d.expiresAtMs > 0
+        && d.cooldownUntilMs is int && d.cooldownUntilMs >= d.expiresAtMs
+        && isValidStr(d, 'submittedAt', 40)
+        && isValidStr(d, 'verifiedAt', 40)
+        && isValidStr(d, 'verifiedByUid', 128)
+        && isValidStr(d, 'verifiedByEmail', 160)
+        && isValidStr(d, 'adminBankUtr', 60)
+        && isValidStr(d, 'adminPayerName', 120)
+        && isValidStr(d, 'adminBankCreditTime', 120)
+        && isValidStr(d, 'adminNotes', 2000)
+        && isValidStr(d, 'rejectionReason', 600)
+        && (!('bankCreditConfirmed' in d) || d.bankCreditConfirmed is bool)
+        && (!('creditAnomaly' in d) || d.creditAnomaly in ['none', 'underpaid', 'overpaid', 'duplicate', 'late', 'unmatched'])
+        && (!('emailStatus' in d) || d.emailStatus in ['none', 'sent', 'failed'])
+        && isValidStr(d, 'emailError', 400)
+        && isValidStr(d, 'emailSentAt', 40)
+        && isValidStr(d, 'emailStatusFor', 40)
+        && (!('refundAmountPaise' in d) || (d.refundAmountPaise is int && d.refundAmountPaise >= 0 && d.refundAmountPaise <= 50000000))
+        && isValidStr(d, 'refundReason', 400)
+        && isValidStr(d, 'refundReference', 80)
+        && isValidStr(d, 'refundedAt', 40)
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidPublicCheckout(d) {
+      return d.keys().hasAll([
+          'orderId', 'orderNumber', 'businessId', 'businessName',
+          'productName', 'productCategory', 'allowCod', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'customerName', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orderId', 'orderNumber', 'businessId', 'businessName', 'brandColor',
+          'productName', 'productCategory', 'allowCod', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'customerName', 'customerWhatsappMasked', 'customerUtr', 'status',
+          'rejectionReason', 'expiresAtMs', 'submittedAt', 'verifiedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'orderId', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && isReqStr(d, 'businessId', 2, 80)
+        && isReqStr(d, 'businessName', 2, 100)
+        && isValidStr(d, 'brandColor', 16)
+        && isReqStr(d, 'productName', 1, 140)
+        && d.productCategory in ['physical', 'consultation', 'service']
+        && d.allowCod is bool
+        && (d.allowCod == false || d.productCategory == 'physical')
+        && d.paymentMethod in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
+        && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && d.discountPaise is int && d.discountPaise >= 0 && d.discountPaise <= 99
+        && d.payableAmountPaise is int && d.payableAmountPaise == d.originalAmountPaise - d.discountPaise
+        && isReqStr(d, 'customerName', 1, 120)
+        && isValidStr(d, 'customerWhatsappMasked', 24)
+        && isValidStr(d, 'customerUtr', 40)
+        && isValidOrderStatus(d.status)
+        && isValidStr(d, 'rejectionReason', 600)
+        && d.expiresAtMs is int && d.expiresAtMs > 0
+        && isValidStr(d, 'submittedAt', 40)
+        && isValidStr(d, 'verifiedAt', 40)
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidPaymentAttempt(d) {
+      return d.keys().hasAll(['orderId', 'method', 'event', 'createdAt'])
+        && d.keys().hasOnly(['orderId', 'accessToken', 'method', 'event', 'note', 'createdAt'])
+        && isReqStr(d, 'orderId', 2, 120)
+        && isValidStr(d, 'accessToken', 128)
+        && d.method in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
+        && isReqStr(d, 'event', 1, 60)
+        && isValidStr(d, 'note', 300)
+        && isReqStr(d, 'createdAt', 1, 40);
+    }
+
+    function isValidBankTx(d) {
+      return d.keys().hasAll(['id', 'amountPaise', 'reconciled', 'anomaly', 'createdByUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'batchId', 'amountPaise', 'utr', 'payerName', 'transactionTime',
+          'rawDescription', 'reconciled', 'matchedOrderId', 'anomaly',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'id', 2, 120)
+        && isValidStr(d, 'batchId', 120)
+        && d.amountPaise is int && d.amountPaise >= 1 && d.amountPaise <= 50000000
+        && isValidStr(d, 'utr', 60)
+        && isValidStr(d, 'payerName', 140)
+        && isValidStr(d, 'transactionTime', 60)
+        && isValidStr(d, 'rawDescription', 500)
+        && d.reconciled is bool
+        && isValidStr(d, 'matchedOrderId', 120)
+        && d.anomaly in ['none', 'duplicate', 'reused', 'underpaid', 'overpaid', 'late', 'unmatched']
+        && isReqStr(d, 'createdByUid', 1, 128)
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidVerification(d) {
+      return d.keys().hasAll(['orderId', 'orderNumber', 'decision', 'bankCreditConfirmed', 'adminUid', 'adminEmail', 'createdAt'])
+        && d.keys().hasOnly([
+          'orderId', 'orderNumber', 'decision', 'bankCreditConfirmed', 'bankUtr',
+          'payerName', 'bankCreditTime', 'reason', 'notes', 'adminUid', 'adminEmail', 'createdAt'
+        ])
+        && isReqStr(d, 'orderId', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && d.decision in ['VERIFIED', 'REJECTED', 'FAILED', 'REFUND_PENDING', 'REFUNDED']
+        && d.bankCreditConfirmed is bool
+        && (d.decision != 'VERIFIED' || d.bankCreditConfirmed == true)
+        && isValidStr(d, 'bankUtr', 60)
+        && isValidStr(d, 'payerName', 120)
+        && isValidStr(d, 'bankCreditTime', 120)
+        && isValidStr(d, 'reason', 600)
+        && isValidStr(d, 'notes', 2000)
+        && isReqStr(d, 'adminUid', 1, 128) && d.adminUid == request.auth.uid
+        && isReqStr(d, 'adminEmail', 3, 160)
+        && isReqStr(d, 'createdAt', 1, 40);
+    }
+
+    function isValidNotification(d) {
+      return d.keys().hasAll(['orderId', 'orderNumber', 'channel', 'statusFor', 'deliveryState', 'createdAt'])
+        && d.keys().hasOnly([
+          'orderId', 'orderNumber', 'channel', 'statusFor', 'recipient',
+          'deliveryState', 'errorMessage', 'messageId', 'actorUid', 'createdAt'
+        ])
+        && isReqStr(d, 'orderId', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && d.channel in ['email', 'whatsapp_manual']
+        && isReqStr(d, 'statusFor', 1, 40)
+        && isValidStr(d, 'recipient', 160)
+        && d.deliveryState in ['sent', 'failed', 'opened_manual']
+        && isValidStr(d, 'errorMessage', 400)
+        && isValidStr(d, 'messageId', 160)
+        && isValidStr(d, 'actorUid', 128)
+        && isReqStr(d, 'createdAt', 1, 40);
+    }
+
+    function isValidReconciliationBatch(d) {
+      return d.keys().hasAll(['id', 'filename', 'rowCount', 'duplicateCount', 'importedByUid', 'importedByEmail', 'createdAt'])
+        && d.keys().hasOnly(['id', 'filename', 'rowCount', 'duplicateCount', 'importedByUid', 'importedByEmail', 'createdAt'])
+        && isReqStr(d, 'id', 2, 120)
+        && isReqStr(d, 'filename', 1, 160)
+        && d.rowCount is int && d.rowCount >= 0 && d.rowCount <= 10000
+        && d.duplicateCount is int && d.duplicateCount >= 0 && d.duplicateCount <= 10000
+        && isReqStr(d, 'importedByUid', 1, 128) && d.importedByUid == request.auth.uid
+        && isReqStr(d, 'importedByEmail', 3, 160)
+        && isReqStr(d, 'createdAt', 1, 40);
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['entityType', 'entityId', 'action', 'detail', 'actorUid', 'actorEmail', 'createdAt'])
+        && d.keys().hasOnly(['orderId', 'entityType', 'entityId', 'action', 'detail', 'actorUid', 'actorEmail', 'createdAt'])
+        && isValidStr(d, 'orderId', 120)
+        && isReqStr(d, 'entityType', 1, 60)
+        && isReqStr(d, 'entityId', 1, 120)
+        && isReqStr(d, 'action', 1, 80)
+        && isReqStr(d, 'detail', 1, 600)
+        && isReqStr(d, 'actorUid', 1, 128) && d.actorUid == request.auth.uid
+        && isReqStr(d, 'actorEmail', 3, 160)
+        && isReqStr(d, 'createdAt', 1, 40);
+    }
+
+    // ---------- Connectivity Probe ----------
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // ---------- Public Division Catalog (Zero PII) ----------
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId);
+      allow list: if isAdmin() || resource.data.active == true;
+      allow create: if isSuperAdmin() && isValidId(businessId) && isValidBusiness(incoming());
+      allow update: if isSuperAdmin() && isValidId(businessId) && isValidBusiness(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isSuperAdmin() && isValidId(businessId);
+    }
+
+    // ---------- Central UPI & Bank Transfer Settings (Zero Secrets) ----------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global';
+      allow list: if isAdmin();
+      allow create, update: if isFinanceOrSuperAdmin() && isValidId(settingId) && settingId == 'global' && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // ---------- Staff Accounts / RBAC (keyed by normalized Gmail ID or legacy UID) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isAdmin() ||
+        (isVerifiedEmail() && (request.auth.uid == userId || staffDocIdForEmail() == userId))
+      );
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidId(userId) && isValidUser(incoming());
+      allow update: if isSuperAdmin() && isValidId(userId) && isValidUser(incoming())
+        && incoming().email == existing().email && incoming().createdAt == existing().createdAt;
+      allow delete: if isSuperAdmin() && isValidId(userId)
+        && userId != request.auth.uid
+        && userId != staffDocIdForEmail()
+        && existing().email.lower() != 'ayurveez@gmail.com';
+    }
+
+    // ---------- Products / Services / Consultations ----------
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if isAdmin() || resource.data.active == true;
+      allow create: if isSuperAdmin() && isValidId(productId) && isValidProduct(incoming())
+        && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId));
+      allow update: if isSuperAdmin() && isValidId(productId) && isValidProduct(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isSuperAdmin() && isValidId(productId);
+    }
+
+    // ---------- Smart Decimal Amount Reservations (No PII) ----------
+    match /amount_reservations/{amountKey} {
+      allow get: if isValidId(amountKey);
+      allow list: if isAdmin();
+      allow create: if isValidId(amountKey) && isValidAmountReservation(incoming())
+        && incoming().status == 'RESERVED'
+        && string(incoming().payableAmountPaise) == amountKey;
+      allow update: if isValidId(amountKey) && (
+        isFinanceOrSuperAdmin() ||
+        (isValidAmountReservation(incoming()) && (
+          (existing().status == 'RESERVED' && incoming().status == 'PENDING_VERIFICATION'
+            && incoming().orderId == existing().orderId
+            && incoming().payableAmountPaise == existing().payableAmountPaise
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().status != 'PENDING_VERIFICATION'
+            && request.time.toMillis() >= existing().cooldownUntilMs
+            && incoming().status == 'RESERVED'
+            && incoming().payableAmountPaise == existing().payableAmountPaise)
+        ))
+      );
+      allow delete: if isSuperAdmin() && isValidId(amountKey);
+    }
+
+    // ---------- Authoritative Orders Ledger (PII strictly Admin-only reads) ----------
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) && isValidOrder(incoming())
+        && incoming().status in ['CREATED', 'PAYMENT_PENDING']
+        && incoming().id == orderId
+        && exists(/databases/$(database)/documents/businesses/$(incoming().businessId))
+        && !('verifiedAt' in incoming()) && !('verifiedByUid' in incoming())
+        && (!('bankCreditConfirmed' in incoming()) || incoming().bankCreditConfirmed == false)
+        && (!('emailStatus' in incoming()) || incoming().emailStatus == 'none')
+        && (!('refundAmountPaise' in incoming()) || incoming().refundAmountPaise == 0);
+      allow update: if isValidId(orderId) && (
+        (isFinanceOrSuperAdmin()
+          && incoming().id == existing().id
+          && incoming().orderNumber == existing().orderNumber
+          && incoming().accessToken == existing().accessToken
+          && incoming().createdAt == existing().createdAt
+          && isValidOrderStatus(incoming().status)
+          && (incoming().status != 'VERIFIED' || incoming().bankCreditConfirmed == true)) ||
+        (isValidOrder(incoming())
+          && incoming().accessToken == existing().accessToken
+          && existing().status in ['CREATED', 'PAYMENT_PENDING']
+          && incoming().status in ['PAYMENT_PENDING', 'PAYMENT_VERIFICATION_PENDING', 'CANCELLED', 'FAILED', 'EXPIRED']
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentMethod', 'customerName', 'customerWhatsapp', 'customerEmail',
+            'customerUtr', 'submittedAt', 'updatedAt'
+          ]))
+      );
+      allow delete: if isSuperAdmin() && isValidId(orderId);
+    }
+
+    // ---------- Opaque Token-Keyed Customer Checkout Views (Zero List, Zero PII leaks) ----------
+    match /public_checkouts/{accessToken} {
+      allow get: if isValidId(accessToken) && accessToken.size() >= 24;
+      allow list: if false;
+      allow create: if isValidId(accessToken) && accessToken.size() >= 24
+        && isValidPublicCheckout(incoming())
+        && incoming().status in ['CREATED', 'PAYMENT_PENDING'];
+      allow update: if isValidId(accessToken) && accessToken.size() >= 24 && (
+        isFinanceOrSuperAdmin() ||
+        (isValidPublicCheckout(incoming())
+          && existing().status in ['CREATED', 'PAYMENT_PENDING']
+          && incoming().status in ['PAYMENT_PENDING', 'PAYMENT_VERIFICATION_PENDING', 'CANCELLED', 'FAILED', 'EXPIRED']
+          && incoming().orderId == existing().orderId
+          && incoming().payableAmountPaise == existing().payableAmountPaise
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentMethod', 'customerName', 'customerWhatsappMasked',
+            'customerUtr', 'submittedAt', 'updatedAt'
+          ]))
+      );
+      allow delete: if isSuperAdmin() && isValidId(accessToken);
+    }
+
+    // ---------- Append-Only Payment Attempts ----------
+    match /payment_attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(attemptId) && isValidPaymentAttempt(incoming())
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId));
+      allow update, delete: if false;
+    }
+
+    // ---------- Bank Statement Credits / Reconciliation ----------
+    match /bank_transactions/{txId} {
+      allow get: if isValidId(txId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isFinanceOrSuperAdmin() && isValidId(txId) && isValidBankTx(incoming())
+        && incoming().createdByUid == request.auth.uid;
+      allow update: if isFinanceOrSuperAdmin() && isValidId(txId) && isValidBankTx(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reconciled', 'matchedOrderId', 'anomaly', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---------- Immutable Verification Records ----------
+    match /payment_verifications/{verificationId} {
+      allow get: if isValidId(verificationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isFinanceOrSuperAdmin() && isValidId(verificationId) && isValidVerification(incoming());
+      allow update, delete: if false;
+    }
+
+    // ---------- Notification Logs ----------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isFinanceOrSuperAdmin() && isValidId(notificationId) && isValidNotification(incoming());
+      allow update: if isFinanceOrSuperAdmin() && isValidId(notificationId) && isValidNotification(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryState', 'errorMessage', 'messageId']);
+      allow delete: if false;
+    }
+
+    // ---------- Reconciliation Batches ----------
+    match /reconciliation_batches/{batchId} {
+      allow get: if isValidId(batchId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isFinanceOrSuperAdmin() && isValidId(batchId) && isValidReconciliationBatch(incoming());
+      allow update, delete: if false;
+    }
+
+    // ---------- Immutable Audit Logs ----------
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

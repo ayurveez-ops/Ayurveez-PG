@@ -1,0 +1,402 @@
+{
+  "entities": {
+    "Business": {
+      "title": "Business",
+      "description": "An Ayurveez brand division operating under the central bank account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 400 },
+        "brandColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "logoInitials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "contactEmail": { "type": "string", "maxLength": 120 },
+        "contactPhone": { "type": "string", "maxLength": 24 },
+        "isDefault": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "slug", "name", "brandColor", "logoInitials", "active", "createdAt", "updatedAt"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Central Ayurveez UPI, QR, bank transfer (NEFT/IMPS/RTGS), and matching rules configuration.",
+      "type": "object",
+      "properties": {
+        "centralUpiId": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "centralPayeeName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "qrImageUrl": { "type": "string", "maxLength": 600 },
+        "bankAccountName": { "type": "string", "maxLength": 120 },
+        "bankAccountNumber": { "type": "string", "maxLength": 40 },
+        "bankIfsc": { "type": "string", "maxLength": 20 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "bankBranch": { "type": "string", "maxLength": 120 },
+        "supportWhatsapp": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "supportEmail": { "type": "string", "maxLength": 120 },
+        "reservationMinutes": { "type": "integer" },
+        "cooldownHours": { "type": "integer" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["centralUpiId", "centralPayeeName", "supportWhatsapp", "supportEmail", "reservationMinutes", "cooldownHours", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Authorized admin/staff account with RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["super_admin", "finance_admin", "business_manager", "read_only"] },
+        "businessIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Product, service, or consultation sold under a specific Ayurveez business division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["physical", "consultation", "service"] },
+        "originalAmountPaise": { "type": "integer" },
+        "allowCod": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "businessId", "name", "category", "originalAmountPaise", "allowCod", "active", "createdAt", "updatedAt"]
+    },
+    "AmountReservation": {
+      "title": "AmountReservation",
+      "description": "Global unique integer-paise payable amount reservation with 30-min expiry and 72-hour post-expiry cooldown.",
+      "type": "object",
+      "properties": {
+        "payableAmountPaise": { "type": "integer" },
+        "originalAmountPaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "orderId": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "businessId": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["RESERVED", "PENDING_VERIFICATION", "RELEASED"] },
+        "reservedUntilMs": { "type": "integer" },
+        "cooldownUntilMs": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["payableAmountPaise", "originalAmountPaise", "discountPaise", "orderId", "orderNumber", "businessId", "status", "reservedUntilMs", "cooldownUntilMs", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Authoritative payment order record containing customer PII (admin read only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "accessToken": { "type": "string", "minLength": 24, "maxLength": 128 },
+        "businessId": { "type": "string", "maxLength": 80 },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "productId": { "type": "string", "maxLength": 100 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "productCategory": { "type": "string", "enum": ["physical", "consultation", "service"] },
+        "paymentMethod": { "type": "string", "enum": ["UPI_QR", "UPI_INTENT", "BANK_TRANSFER", "COD"] },
+        "originalAmountPaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "payableAmountPaise": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerWhatsapp": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerUtr": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "CREATED",
+            "PAYMENT_PENDING",
+            "PAYMENT_VERIFICATION_PENDING",
+            "VERIFIED",
+            "REJECTED",
+            "FAILED",
+            "EXPIRED",
+            "CANCELLED",
+            "REFUND_PENDING",
+            "REFUNDED"
+          ]
+        },
+        "expiresAtMs": { "type": "integer" },
+        "cooldownUntilMs": { "type": "integer" },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByEmail": { "type": "string", "maxLength": 160 },
+        "adminBankUtr": { "type": "string", "maxLength": 60 },
+        "adminPayerName": { "type": "string", "maxLength": 120 },
+        "adminBankCreditTime": { "type": "string", "maxLength": 40 },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "bankCreditConfirmed": { "type": "boolean" },
+        "creditAnomaly": { "type": "string", "enum": ["none", "underpaid", "overpaid", "duplicate", "late", "unmatched"] },
+        "emailStatus": { "type": "string", "enum": ["none", "sent", "failed"] },
+        "emailError": { "type": "string", "maxLength": 400 },
+        "emailSentAt": { "type": "string", "maxLength": 40 },
+        "emailStatusFor": { "type": "string", "maxLength": 40 },
+        "refundAmountPaise": { "type": "integer" },
+        "refundReason": { "type": "string", "maxLength": 400 },
+        "refundReference": { "type": "string", "maxLength": 80 },
+        "refundedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "accessToken",
+        "businessId",
+        "businessName",
+        "productName",
+        "productCategory",
+        "paymentMethod",
+        "originalAmountPaise",
+        "discountPaise",
+        "payableAmountPaise",
+        "currency",
+        "customerName",
+        "customerWhatsapp",
+        "status",
+        "expiresAtMs",
+        "cooldownUntilMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicCheckout": {
+      "title": "PublicCheckout",
+      "description": "Opaque-token-keyed customer checkout & status view containing zero email/phone leaks or admin notes.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "businessId": { "type": "string", "maxLength": 80 },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "brandColor": { "type": "string", "maxLength": 16 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "productCategory": { "type": "string", "enum": ["physical", "consultation", "service"] },
+        "allowCod": { "type": "boolean" },
+        "paymentMethod": { "type": "string", "enum": ["UPI_QR", "UPI_INTENT", "BANK_TRANSFER", "COD"] },
+        "originalAmountPaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "payableAmountPaise": { "type": "integer" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerWhatsappMasked": { "type": "string", "maxLength": 24 },
+        "customerUtr": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "CREATED",
+            "PAYMENT_PENDING",
+            "PAYMENT_VERIFICATION_PENDING",
+            "VERIFIED",
+            "REJECTED",
+            "FAILED",
+            "EXPIRED",
+            "CANCELLED",
+            "REFUND_PENDING",
+            "REFUNDED"
+          ]
+        },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "expiresAtMs": { "type": "integer" },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "orderId",
+        "orderNumber",
+        "businessId",
+        "businessName",
+        "productName",
+        "productCategory",
+        "allowCod",
+        "paymentMethod",
+        "originalAmountPaise",
+        "discountPaise",
+        "payableAmountPaise",
+        "customerName",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentAttempt": {
+      "title": "PaymentAttempt",
+      "description": "Append-only event log of customer checkout actions (QR display, UPI app switch, I Have Paid, cancel).",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 120 },
+        "accessToken": { "type": "string", "maxLength": 128 },
+        "method": { "type": "string", "enum": ["UPI_QR", "UPI_INTENT", "BANK_TRANSFER", "COD"] },
+        "event": { "type": "string", "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["orderId", "method", "event", "createdAt"]
+    },
+    "BankTransaction": {
+      "title": "BankTransaction",
+      "description": "Imported CSV or manually entered bank credit transaction used for reconciliation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "batchId": { "type": "string", "maxLength": 120 },
+        "amountPaise": { "type": "integer" },
+        "utr": { "type": "string", "maxLength": 60 },
+        "payerName": { "type": "string", "maxLength": 140 },
+        "transactionTime": { "type": "string", "maxLength": 60 },
+        "rawDescription": { "type": "string", "maxLength": 500 },
+        "reconciled": { "type": "boolean" },
+        "matchedOrderId": { "type": "string", "maxLength": 120 },
+        "anomaly": { "type": "string", "enum": ["none", "duplicate", "reused", "underpaid", "overpaid", "late", "unmatched"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "amountPaise", "reconciled", "anomaly", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "PaymentVerification": {
+      "title": "PaymentVerification",
+      "description": "Immutable admin verification or rejection record.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "decision": { "type": "string", "enum": ["VERIFIED", "REJECTED", "FAILED", "REFUND_PENDING", "REFUNDED"] },
+        "bankCreditConfirmed": { "type": "boolean" },
+        "bankUtr": { "type": "string", "maxLength": 60 },
+        "payerName": { "type": "string", "maxLength": 120 },
+        "bankCreditTime": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["orderId", "orderNumber", "decision", "bankCreditConfirmed", "adminUid", "adminEmail", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Notification log for automated Gmail SMTP emails and manual WhatsApp link launches.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 120 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "channel": { "type": "string", "enum": ["email", "whatsapp_manual"] },
+        "statusFor": { "type": "string", "maxLength": 40 },
+        "recipient": { "type": "string", "maxLength": 160 },
+        "deliveryState": { "type": "string", "enum": ["sent", "failed", "opened_manual"] },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "messageId": { "type": "string", "maxLength": 160 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["orderId", "orderNumber", "channel", "statusFor", "deliveryState", "createdAt"]
+    },
+    "ReconciliationBatch": {
+      "title": "ReconciliationBatch",
+      "description": "Metadata for an imported bank statement CSV batch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "filename": { "type": "string", "maxLength": 160 },
+        "rowCount": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "importedByUid": { "type": "string", "maxLength": 128 },
+        "importedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "filename", "rowCount", "duplicateCount", "importedByUid", "importedByEmail", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin action audit trail.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 120 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 80 },
+        "detail": { "type": "string", "maxLength": 600 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["entityType", "entityId", "action", "detail", "actorUid", "actorEmail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Ayurveez business divisions (Ayurveez BAMS, Ayurveez Healthcare, Ayurveez Connect, plus future divisions)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Global central UPI/bank account settings (doc id: global)."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Staff accounts and RBAC roles."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Products, services, and consultations tied to divisions."
+    },
+    "/amount_reservations/{amountKey}": {
+      "schema": { "$ref": "#/entities/AmountReservation" },
+      "description": "Atomic unique payable-amount reservations keyed by integer paise."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Authoritative order ledger containing customer PII (admin-only reads)."
+    },
+    "/public_checkouts/{accessToken}": {
+      "schema": { "$ref": "#/entities/PublicCheckout" },
+      "description": "Unguessable token-keyed customer checkout and status snapshots."
+    },
+    "/payment_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PaymentAttempt" },
+      "description": "Customer payment attempt telemetry (append-only)."
+    },
+    "/bank_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/BankTransaction" },
+      "description": "Imported CSV or manual bank credits for reconciliation."
+    },
+    "/payment_verifications/{verificationId}": {
+      "schema": { "$ref": "#/entities/PaymentVerification" },
+      "description": "Immutable admin verification and rejection records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Email and manual WhatsApp notification logs."
+    },
+    "/reconciliation_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/ReconciliationBatch" },
+      "description": "Bank CSV import batch metadata."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit logs for compliance and reconciliation."
+    }
+  }
+}

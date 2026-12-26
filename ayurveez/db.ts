@@ -25,12 +25,37 @@ export interface MerchantSettings {
   updatedAt: string;
 }
 
+export interface MerchantProfileRecord {
+  id: string;
+  slug: string;
+  businessName: string;
+  payeeName: string;
+  upiId: string;
+  supportEmail: string;
+  supportPhone: string;
+  isDefault: boolean;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MerchantSnapshot {
+  id: string;
+  businessName: string;
+  payeeName: string;
+  upiId: string;
+  supportEmail: string;
+  supportPhone: string;
+}
+
 export interface PaymentLinkRecord {
   id: string;
   slug: string;
+  merchantId: string | null;
   title: string;
   description: string;
   amountPaise: number;
+  allowCod: boolean;
   active: boolean;
   createdAt: string;
 }
@@ -39,11 +64,14 @@ export interface OrderRecord {
   id: string;
   orderRef: string;
   linkId: string | null;
+  merchantId: string | null;
+  merchantSnapshot: MerchantSnapshot | null;
   title: string;
   amountPaise: number;
   currency: string;
   status: OrderStatus;
   method: PaymentMethod;
+  allowCod: boolean;
   utr: string | null;
   verificationSource: string | null;
   customerName: string;
@@ -208,6 +236,20 @@ export class AyurveezDb {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS merchants (
+        id TEXT PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL,
+        business_name TEXT NOT NULL,
+        payee_name TEXT NOT NULL,
+        upi_id TEXT NOT NULL,
+        support_email TEXT NOT NULL DEFAULT 'ayurveez@gmail.com',
+        support_phone TEXT NOT NULL DEFAULT '8271890090',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS audit_events (
         id TEXT PRIMARY KEY,
         order_id TEXT REFERENCES payment_orders(id) ON DELETE SET NULL,
@@ -217,6 +259,18 @@ export class AyurveezDb {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Safe additive column migrations for existing databases
+    const safeAlters = [
+      'ALTER TABLE payment_links ADD COLUMN merchant_id TEXT',
+      'ALTER TABLE payment_links ADD COLUMN allow_cod INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE payment_orders ADD COLUMN merchant_id TEXT',
+      'ALTER TABLE payment_orders ADD COLUMN allow_cod INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE payment_orders ADD COLUMN merchant_snapshot_json TEXT'
+    ];
+    for (const sql of safeAlters) {
+      try { this.db.exec(sql); } catch {}
+    }
   }
 
   private seedDefaults(): void {
@@ -270,11 +324,44 @@ export class AyurveezDb {
         }
       ];
       const stmt = this.db.prepare(`
-        INSERT INTO payment_links (id, slug, title, description, amount_paise, active, created_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
+        INSERT INTO payment_links (id, slug, title, description, amount_paise, allow_cod, active, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, 1, ?)
       `);
       for (const item of starters) {
         stmt.run(item.id, item.slug, item.title, item.description, item.amountPaise, now);
+      }
+    }
+
+    const merchantCountRow = this.db.prepare('SELECT COUNT(*) AS count FROM merchants WHERE active = 1').get() as { count: number };
+    if (Number(merchantCountRow.count) === 0) {
+      const now = new Date().toISOString();
+      const defaultUpi = process.env.AYURVEEZ_UPI_ID || 'thersk@axl';
+      const defaultEmail = process.env.AYURVEEZ_SUPPORT_EMAIL || 'ayurveez@gmail.com';
+      const defaultPhone = process.env.AYURVEEZ_SUPPORT_PHONE || '8271890090';
+      const starterMerchants = [
+        { slug: 'ayurveez-bams', name: 'Ayurveez BAMS', isDefault: 1 },
+        { slug: 'ayurveez-healthcare', name: 'Ayurveez Healthcare', isDefault: 0 },
+        { slug: 'ayurveez-connect', name: 'Ayurveez Connect', isDefault: 0 }
+      ];
+      const stmt = this.db.prepare(`
+        INSERT OR IGNORE INTO merchants (
+          id, slug, business_name, payee_name, upi_id, support_email, support_phone,
+          is_default, active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `);
+      for (const m of starterMerchants) {
+        stmt.run(
+          crypto.randomUUID(),
+          m.slug,
+          m.name,
+          m.name,
+          defaultUpi,
+          defaultEmail,
+          defaultPhone,
+          m.isDefault,
+          now,
+          now
+        );
       }
     }
   }
@@ -381,13 +468,150 @@ export class AyurveezDb {
     this.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
   }
 
+  private mapMerchant(row: Record<string, unknown>): MerchantProfileRecord {
+    return {
+      id: String(row.id),
+      slug: String(row.slug),
+      businessName: String(row.business_name),
+      payeeName: String(row.payee_name),
+      upiId: String(row.upi_id),
+      supportEmail: String(row.support_email || 'ayurveez@gmail.com'),
+      supportPhone: String(row.support_phone || '8271890090'),
+      isDefault: Boolean(row.is_default),
+      active: Boolean(row.active),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at)
+    };
+  }
+
+  listMerchants(): MerchantProfileRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM merchants WHERE active = 1 ORDER BY is_default DESC, created_at ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(r => this.mapMerchant(r));
+  }
+
+  getMerchantByIdOrSlug(idOrSlug: string): MerchantProfileRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM merchants WHERE (id = ? OR slug = ?) AND active = 1')
+      .get(idOrSlug, idOrSlug) as Record<string, unknown> | undefined;
+    return row ? this.mapMerchant(row) : null;
+  }
+
+  getDefaultMerchant(): MerchantProfileRecord {
+    const row = this.db
+      .prepare('SELECT * FROM merchants WHERE active = 1 ORDER BY is_default DESC, created_at ASC LIMIT 1')
+      .get() as Record<string, unknown> | undefined;
+    if (row) return this.mapMerchant(row);
+    const s = this.getSettings();
+    return {
+      id: 'default',
+      slug: 'default',
+      businessName: s.businessName,
+      payeeName: s.payeeName,
+      upiId: s.upiId,
+      supportEmail: s.supportEmail,
+      supportPhone: s.supportPhone || '8271890090',
+      isDefault: true,
+      active: true,
+      createdAt: s.updatedAt,
+      updatedAt: s.updatedAt
+    };
+  }
+
+  createMerchant(input: {
+    businessName: string;
+    payeeName?: string;
+    upiId?: string;
+    supportEmail?: string;
+    supportPhone?: string;
+    isDefault?: boolean;
+  }): MerchantProfileRecord {
+    const id = crypto.randomUUID();
+    const baseSlug =
+      input.businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'merchant';
+    const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
+    const now = new Date().toISOString();
+    if (input.isDefault) {
+      this.db.prepare('UPDATE merchants SET is_default = 0').run();
+    }
+    this.db.prepare(`
+      INSERT INTO merchants (
+        id, slug, business_name, payee_name, upi_id, support_email, support_phone,
+        is_default, active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      id,
+      slug,
+      input.businessName,
+      input.payeeName || input.businessName,
+      input.upiId || 'thersk@axl',
+      input.supportEmail || 'ayurveez@gmail.com',
+      input.supportPhone || '8271890090',
+      input.isDefault ? 1 : 0,
+      now,
+      now
+    );
+    return this.getMerchantByIdOrSlug(id)!;
+  }
+
+  updateMerchant(
+    id: string,
+    patch: Partial<Pick<MerchantProfileRecord, 'businessName' | 'payeeName' | 'upiId' | 'supportEmail' | 'supportPhone' | 'isDefault'>>
+  ): MerchantProfileRecord | null {
+    const current = this.getMerchantByIdOrSlug(id);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    if (patch.isDefault) {
+      this.db.prepare('UPDATE merchants SET is_default = 0').run();
+    }
+    this.db.prepare(`
+      UPDATE merchants SET
+        business_name = ?,
+        payee_name = ?,
+        upi_id = ?,
+        support_email = ?,
+        support_phone = ?,
+        is_default = ?,
+        updated_at = ?
+      WHERE id = ?
+    `).run(
+      patch.businessName ?? current.businessName,
+      patch.payeeName ?? current.payeeName,
+      patch.upiId ?? current.upiId,
+      patch.supportEmail ?? current.supportEmail,
+      patch.supportPhone ?? current.supportPhone,
+      patch.isDefault !== undefined ? (patch.isDefault ? 1 : 0) : (current.isDefault ? 1 : 0),
+      now,
+      current.id
+    );
+    return this.getMerchantByIdOrSlug(current.id);
+  }
+
+  deleteMerchant(id: string): boolean {
+    const list = this.listMerchants();
+    if (list.length <= 1) return false;
+    const target = this.getMerchantByIdOrSlug(id);
+    if (!target) return false;
+    const res = this.db.prepare('UPDATE merchants SET active = 0, is_default = 0 WHERE id = ?').run(target.id);
+    if (target.isDefault) {
+      const next = this.listMerchants()[0];
+      if (next) {
+        this.db.prepare('UPDATE merchants SET is_default = 1 WHERE id = ?').run(next.id);
+      }
+    }
+    return Number(res.changes) > 0;
+  }
+
   private mapLink(row: Record<string, unknown>): PaymentLinkRecord {
     return {
       id: String(row.id),
       slug: String(row.slug),
+      merchantId: row.merchant_id ? String(row.merchant_id) : null,
       title: String(row.title),
       description: String(row.description || ''),
       amountPaise: Number(row.amount_paise),
+      allowCod: Boolean(row.allow_cod),
       active: Boolean(row.active),
       createdAt: String(row.created_at)
     };
@@ -403,15 +627,15 @@ export class AyurveezDb {
     return row ? this.mapLink(row) : null;
   }
 
-  createLink(input: { title: string; description?: string; amountPaise: number }): PaymentLinkRecord {
+  createLink(input: { merchantId?: string | null; title: string; description?: string; amountPaise: number; allowCod?: boolean }): PaymentLinkRecord {
     const id = crypto.randomUUID();
     const baseSlug = input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'payment';
     const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
     const now = new Date().toISOString();
     this.db.prepare(`
-      INSERT INTO payment_links (id, slug, title, description, amount_paise, active, created_at)
-      VALUES (?, ?, ?, ?, ?, 1, ?)
-    `).run(id, slug, input.title, input.description || '', input.amountPaise, now);
+      INSERT INTO payment_links (id, slug, merchant_id, title, description, amount_paise, allow_cod, active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    `).run(id, slug, input.merchantId || null, input.title, input.description || '', input.amountPaise, input.allowCod ? 1 : 0, now);
     return this.getLinkByIdOrSlug(id)!;
   }
 
@@ -425,15 +649,24 @@ export class AyurveezDb {
     try {
       metadata = JSON.parse(String(row.metadata_json || '{}'));
     } catch {}
+    let merchantSnapshot: MerchantSnapshot | null = null;
+    if (row.merchant_snapshot_json) {
+      try {
+        merchantSnapshot = JSON.parse(String(row.merchant_snapshot_json)) as MerchantSnapshot;
+      } catch {}
+    }
     return {
       id: String(row.id),
       orderRef: String(row.order_ref),
       linkId: row.link_id ? String(row.link_id) : null,
+      merchantId: row.merchant_id ? String(row.merchant_id) : null,
+      merchantSnapshot,
       title: String(row.title),
       amountPaise: Number(row.amount_paise),
       currency: String(row.currency),
       status: String(row.status) as OrderStatus,
       method: String(row.method) as PaymentMethod,
+      allowCod: Boolean(row.allow_cod),
       utr: row.utr ? String(row.utr) : null,
       verificationSource: row.verification_source ? String(row.verification_source) : null,
       customerName: String(row.customer_name || ''),
@@ -474,8 +707,10 @@ export class AyurveezDb {
   createOrder(input: {
     orderRef?: string;
     linkId?: string | null;
+    merchantId?: string | null;
     title: string;
     amountPaise: number;
+    allowCod?: boolean;
     customerName?: string;
     customerEmail?: string;
     customerPhone?: string;
@@ -484,8 +719,20 @@ export class AyurveezDb {
     expiryMinutes?: number;
   }): OrderRecord {
     const settings = this.getSettings();
+    const merchant =
+      (input.merchantId ? this.getMerchantByIdOrSlug(input.merchantId) : null) || this.getDefaultMerchant();
+    const snapshot: MerchantSnapshot = {
+      id: merchant.id,
+      businessName: merchant.businessName,
+      payeeName: merchant.payeeName,
+      upiId: merchant.upiId,
+      supportEmail: merchant.supportEmail,
+      supportPhone: merchant.supportPhone
+    };
     const id = crypto.randomUUID();
-    const orderRef = (input.orderRef?.trim() || `AYZ-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`);
+    const orderRef =
+      input.orderRef?.trim() ||
+      `AYZ-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const now = Date.now();
     const expiryMins = Math.min(Math.max(input.expiryMinutes || settings.expiryMinutes || 15, 5), 1440);
     const createdAt = new Date(now).toISOString();
@@ -493,16 +740,19 @@ export class AyurveezDb {
 
     this.db.prepare(`
       INSERT INTO payment_orders (
-        id, order_ref, link_id, title, amount_paise, currency, status, method,
-        customer_name, customer_email, customer_phone, return_url, metadata_json,
-        expires_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'INR', 'pending', 'UPI', ?, ?, ?, ?, ?, ?, ?, ?)
+        id, order_ref, link_id, merchant_id, merchant_snapshot_json, title, amount_paise, currency,
+        status, method, allow_cod, customer_name, customer_email, customer_phone,
+        return_url, metadata_json, expires_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'pending', 'UPI', ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       orderRef,
       input.linkId || null,
+      merchant.id,
+      JSON.stringify(snapshot),
       input.title,
       input.amountPaise,
+      input.allowCod ? 1 : 0,
       input.customerName || '',
       input.customerEmail || '',
       input.customerPhone || '',
@@ -512,8 +762,44 @@ export class AyurveezDb {
       createdAt,
       createdAt
     );
-    this.addAuditEvent(id, 'checkout', 'order.created', `Order ${orderRef} created for ₹${(input.amountPaise / 100).toFixed(2)}.`);
+    this.addAuditEvent(id, 'checkout', 'order.created', `Order ${orderRef} created for ${merchant.businessName} (₹${(input.amountPaise / 100).toFixed(2)}).`);
     return this.getOrderById(id)!;
+  }
+
+  rehydrateOrderFromSnapshot(input: {
+    id: string;
+    orderRef: string;
+    title: string;
+    amountPaise: number;
+    allowCod: boolean;
+    expiresAt: string;
+    createdAt: string;
+    returnUrl: string | null;
+    merchant: MerchantSnapshot;
+  }): OrderRecord {
+    const existing = this.getOrderById(input.id);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT OR IGNORE INTO payment_orders (
+        id, order_ref, link_id, merchant_id, merchant_snapshot_json, title, amount_paise, currency,
+        status, method, allow_cod, customer_name, customer_email, customer_phone,
+        return_url, metadata_json, expires_at, created_at, updated_at
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, 'INR', 'pending', 'UPI', ?, '', '', '', ?, '{}', ?, ?, ?)
+    `).run(
+      input.id,
+      input.orderRef,
+      input.merchant.id || null,
+      JSON.stringify(input.merchant),
+      input.title,
+      input.amountPaise,
+      input.allowCod ? 1 : 0,
+      input.returnUrl,
+      input.expiresAt,
+      input.createdAt || now,
+      now
+    );
+    return this.getOrderById(input.id)!;
   }
 
   getOrderById(id: string): OrderRecord | null {
