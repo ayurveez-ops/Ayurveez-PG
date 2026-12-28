@@ -1,10 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkRateLimit } from './lib/redis.js';
 import {
+  fetchPublicBusinessList,
   fetchPublicCheckoutSnapshot,
+  fetchPublicProductsList,
   getWebhookSecret,
   mapMethodAlias,
   mapStatusToGatewayEvent,
+  resolveFallbackWebhookUrl,
   verifyWebhookSignature
 } from './lib/webhookSigner.js';
 
@@ -148,15 +151,93 @@ export default async function handler(req: NodeReq, res: NodeRes) {
         amount: (Math.max(0, snapshot.payableAmountPaise) / 100).toFixed(2),
         amountPaise: snapshot.payableAmountPaise,
         originalAmountPaise: snapshot.originalAmountPaise,
+        baseAmountPaise: snapshot.baseAmountPaise,
+        totalChargesPaise: snapshot.totalChargesPaise,
+        chargesSummary: snapshot.chargesSummary || undefined,
         currency: 'INR',
         method: mapMethodAlias(snapshot.paymentMethod),
         paymentMethod: snapshot.paymentMethod,
         utr: snapshot.customerUtr,
         rejectionReason: snapshot.rejectionReason,
+        isEmi: snapshot.isEmi || false,
+        emiInstallmentNumber: snapshot.isEmi ? snapshot.emiInstallmentNumber : undefined,
+        emiTotalInstallments: snapshot.isEmi ? snapshot.emiTotalInstallments : undefined,
+        emiDurationMonths: snapshot.isEmi ? snapshot.emiDurationMonths : undefined,
+        emiAccessMonths: snapshot.isEmi ? snapshot.emiAccessMonths : undefined,
+        emiTotalAmountPaise: snapshot.isEmi ? snapshot.emiTotalAmountPaise : undefined,
+        emiAccessUntil: snapshot.isEmi ? snapshot.emiAccessUntil || null : null,
         submittedAt: snapshot.submittedAt || null,
         verifiedAt: snapshot.verifiedAt || null,
         updatedAt: snapshot.updatedAt
       },
+      syncedAt: new Date().toISOString()
+    });
+    return;
+  }
+
+  if (action === 'list_catalog') {
+    const requestedBiz = String(body.businessId || body.businessSlug || '').trim().toLowerCase();
+    const businesses = await fetchPublicBusinessList();
+    const matchedBiz = requestedBiz
+      ? businesses.find(
+          (b) => b.id.toLowerCase() === requestedBiz || b.slug.toLowerCase() === requestedBiz
+        )
+      : undefined;
+    const products = await fetchPublicProductsList(matchedBiz?.id, { includeInactive: true });
+    sendJson(res, 200, {
+      ok: true,
+      businesses: matchedBiz
+        ? [
+            {
+              id: matchedBiz.id,
+              slug: matchedBiz.slug,
+              name: matchedBiz.name,
+              tagline: matchedBiz.tagline,
+              brandColor: matchedBiz.brandColor,
+              logoInitials: matchedBiz.logoInitials,
+              active: matchedBiz.active,
+              webhookConfigured: Boolean(
+                matchedBiz.webhookUrl || resolveFallbackWebhookUrl(matchedBiz.slug)
+              ),
+              updatedAt: matchedBiz.updatedAt
+            }
+          ]
+        : businesses.map((b) => ({
+            id: b.id,
+            slug: b.slug,
+            name: b.name,
+            tagline: b.tagline,
+            brandColor: b.brandColor,
+            logoInitials: b.logoInitials,
+            active: b.active,
+            webhookConfigured: Boolean(b.webhookUrl || resolveFallbackWebhookUrl(b.slug)),
+            updatedAt: b.updatedAt
+          })),
+      products: products.map((p) => {
+        const outOfStock = !p.active || p.stockQuantity === 0;
+        return {
+          id: p.id,
+          businessId: p.businessId,
+          externalId: p.externalId || undefined,
+          name: p.name,
+          description: p.description,
+          category: p.category,
+          amount: (Math.max(0, p.originalAmountPaise) / 100).toFixed(2),
+          amountPaise: p.originalAmountPaise,
+          baseAmountPaise: p.baseAmountPaise,
+          totalChargesPaise: p.totalChargesPaise,
+          charges: p.charges.length > 0 ? p.charges : undefined,
+          stockQuantity: p.stockQuantity,
+          durationMonths: p.durationMonths || undefined,
+          allowCod: p.allowCod,
+          allowEmi: p.allowEmi,
+          emiInstallments: p.allowEmi ? p.emiInstallments || 3 : undefined,
+          active: p.active,
+          outOfStock,
+          availabilityStatus: outOfStock ? 'OUT_OF_STOCK' : 'IN_STOCK',
+          updatedAt: p.updatedAt
+        };
+      }),
       syncedAt: new Date().toISOString()
     });
     return;

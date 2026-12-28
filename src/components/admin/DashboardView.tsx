@@ -116,15 +116,17 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+      {/* KPI Cards — 3 columns on mobile, 6 on xl */}
+      <div className="grid grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-4">
         {kpis.map((k) => (
           <div
             key={k.label}
-            className="bg-white border border-slate-200 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            className="bg-white border border-slate-200 rounded-xl p-2.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
           >
-            <div className="text-xs font-medium text-slate-500 leading-snug">{k.label}</div>
-            <div className={`mt-2 font-display text-2xl font-semibold tabular-nums ${k.tone}`}>
+            <div className="text-[10px] sm:text-xs font-medium text-slate-500 leading-tight line-clamp-2">
+              {k.label}
+            </div>
+            <div className={`mt-1.5 sm:mt-2 font-display text-base sm:text-2xl font-semibold tabular-nums truncate ${k.tone}`}>
               {k.value}
             </div>
           </div>
@@ -274,44 +276,79 @@ export function DashboardView({
             No orders yet. Open the Customer Checkout page to place a live test payment.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
-                  <th className="py-2.5 px-5">Order ID</th>
-                  <th className="py-2.5 px-4">Business</th>
-                  <th className="py-2.5 px-4">Customer</th>
-                  <th className="py-2.5 px-4 text-right">Payable</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-5 text-right">Submitted / Created</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(recentPending.length > 0 ? recentPending : orders.slice(0, 6)).map((o) => (
-                  <tr
-                    key={o.id}
-                    onClick={() => onOpenOrder(o)}
-                    className="hover:bg-slate-50/80 cursor-pointer transition-colors"
-                  >
-                    <td className="py-3 px-5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+          <>
+            {/* Mobile compact cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {(recentPending.length > 0 ? recentPending : orders.slice(0, 6)).map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => onOpenOrder(o)}
+                  className="w-full text-left px-4 py-3 flex items-center justify-between gap-2.5 active:bg-slate-50"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-mono text-xs font-semibold text-slate-900 truncate">
                       {o.orderNumber}
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{o.businessName}</td>
-                    <td className="py-3 px-4 text-slate-900 whitespace-nowrap">{o.customerName}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                      {formatPaise(o.payableAmountPaise)}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
+                    </div>
+                    <div className="text-xs text-slate-700 truncate">
+                      {o.customerName} · {o.businessName}
+                    </div>
+                    <div className="pt-0.5">
                       <StatusDotLabel {...statusMeta(o.status)} />
-                    </td>
-                    <td className="py-3 px-5 text-right text-xs text-slate-500 whitespace-nowrap">
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono text-xs font-bold tabular-nums text-slate-900">
+                      {formatPaise(o.payableAmountPaise)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
                       {formatTimestamp(o.submittedAt || o.createdAt)}
-                    </td>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
+                    <th className="py-2.5 px-5">Order ID</th>
+                    <th className="py-2.5 px-4">Business</th>
+                    <th className="py-2.5 px-4">Customer</th>
+                    <th className="py-2.5 px-4 text-right">Payable</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-5 text-right">Submitted / Created</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(recentPending.length > 0 ? recentPending : orders.slice(0, 6)).map((o) => (
+                    <tr
+                      key={o.id}
+                      onClick={() => onOpenOrder(o)}
+                      className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                    >
+                      <td className="py-3 px-5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {o.orderNumber}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{o.businessName}</td>
+                      <td className="py-3 px-4 text-slate-900 whitespace-nowrap">{o.customerName}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        {formatPaise(o.payableAmountPaise)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StatusDotLabel {...statusMeta(o.status)} />
+                      </td>
+                      <td className="py-3 px-5 text-right text-xs text-slate-500 whitespace-nowrap">
+                        {formatTimestamp(o.submittedAt || o.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>

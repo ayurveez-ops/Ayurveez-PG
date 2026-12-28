@@ -1,4 +1,4 @@
-import type { LifecycleStatus, PayMethod } from './types';
+import type { FulfillmentStatus, LifecycleStatus, PayMethod } from './types';
 
 export function formatPaise(paise: number): string {
   const safe = Number.isFinite(paise) ? Math.round(paise) : 0;
@@ -343,4 +343,295 @@ export function emailToStaffDocId(email: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '_')}`;
 }
+
+export interface EmiScheduleStep {
+  installmentNumber: number;
+  amountPaise: number;
+  accessMonths: number;
+}
+
+export interface EmiPlan {
+  totalAmountPaise: number;
+  totalInstallments: 2 | 3;
+  installmentNumber: number;
+  installmentPaise: number;
+  baseInstallmentPaise: number;
+  lastInstallmentPaise: number;
+  remainingAfterThisPaise: number;
+  durationMonths: number;
+  accessMonths: number;
+  schedule: EmiScheduleStep[];
+  summaryLabel: string;
+}
+
+/**
+ * Computes a 2 or 3 part EMI plan floored to whole rupees per installment so the
+ * sum NEVER exceeds the MRP / total price.
+ * Example: ₹8,000 over 12 months in 3 EMIs -> ₹2,666, ₹2,666, ₹2,666 (4 months access each; total ₹7,998 ≤ ₹8,000).
+ */
+export function computeEmiPlan(params: {
+  totalPaise: number;
+  installments: number;
+  durationMonths?: number;
+  installmentNumber?: number;
+}): EmiPlan | null {
+  const totalPaise = Math.round(Number(params.totalPaise) || 0);
+  if (totalPaise < 200) return null;
+  const totalInstallments: 2 | 3 = Number(params.installments) === 2 ? 2 : 3;
+  const durationMonths =
+    params.durationMonths && Number.isFinite(params.durationMonths) && params.durationMonths > 0
+      ? Math.min(60, Math.max(1, Math.round(params.durationMonths)))
+      : 12;
+
+  const baseRupees = Math.floor(totalPaise / 100 / totalInstallments);
+  const baseInstallmentPaise = Math.max(100, baseRupees * 100);
+  const lastInstallmentPaise = baseInstallmentPaise;
+  const accessMonths = Math.round((durationMonths / totalInstallments) * 10) / 10;
+
+  const schedule: EmiScheduleStep[] = Array.from({ length: totalInstallments }, (_, i) => ({
+    installmentNumber: i + 1,
+    amountPaise: baseInstallmentPaise,
+    accessMonths
+  }));
+
+  const rawNum = Math.round(Number(params.installmentNumber) || 1);
+  const installmentNumber = Math.min(totalInstallments, Math.max(1, rawNum));
+  const installmentPaise = schedule[installmentNumber - 1].amountPaise;
+  const remainingAfterThisPaise = schedule
+    .slice(installmentNumber)
+    .reduce((acc, s) => acc + s.amountPaise, 0);
+
+  const monthText = Number.isInteger(accessMonths) ? `${accessMonths}` : accessMonths.toFixed(1);
+  return {
+    totalAmountPaise: totalPaise,
+    totalInstallments,
+    installmentNumber,
+    installmentPaise,
+    baseInstallmentPaise,
+    lastInstallmentPaise,
+    remainingAfterThisPaise,
+    durationMonths,
+    accessMonths,
+    schedule,
+    summaryLabel: `${formatPaiseCompact(baseInstallmentPaise)} × ${totalInstallments} EMIs · ${monthText} mo access each`
+  };
+}
+
+export function computeChargesBreakdown(
+  baseAmountPaise: number,
+  rawCharges: Array<{ label: string; type: 'fixed' | 'percent'; value: number }>
+): {
+  charges: Array<{ label: string; type: 'fixed' | 'percent'; value: number; amountPaise: number }>;
+  totalChargesPaise: number;
+  finalAmountPaise: number;
+  summaryText: string;
+} {
+  const safeBase = Math.max(0, Math.round(Number(baseAmountPaise) || 0));
+  const charges: Array<{ label: string; type: 'fixed' | 'percent'; value: number; amountPaise: number }> = [];
+  let totalChargesPaise = 0;
+
+  for (const row of rawCharges.slice(0, 10)) {
+    const label = String(row.label || '').trim().slice(0, 60);
+    const value = Number(row.value);
+    if (!label || !Number.isFinite(value) || value < 0) continue;
+    const type: 'fixed' | 'percent' = row.type === 'percent' ? 'percent' : 'fixed';
+    const clampedValue = type === 'percent' ? Math.min(100, value) : Math.min(500_000, value);
+    const amountPaise =
+      type === 'percent'
+        ? Math.round((safeBase * clampedValue) / 100)
+        : Math.round(clampedValue * 100);
+    if (amountPaise <= 0) continue;
+    charges.push({
+      label,
+      type,
+      value: Math.round(clampedValue * 100) / 100,
+      amountPaise
+    });
+    totalChargesPaise += amountPaise;
+  }
+
+  const finalAmountPaise = Math.min(50_000_000, safeBase + totalChargesPaise);
+  const summaryText = charges
+    .map((c) => `${c.label} (${formatPaiseCompact(c.amountPaise)})`)
+    .join(' + ')
+    .slice(0, 300);
+
+  return {
+    charges,
+    totalChargesPaise,
+    finalAmountPaise,
+    summaryText
+  };
+}
+
+export function computeAccessUntilIso(startIso: string, accessMonths: number): string {
+  const base = new Date(startIso);
+  if (Number.isNaN(base.getTime())) return '';
+  const safeMonths = Math.max(0.5, Number(accessMonths) || 1);
+  const wholeMonths = Math.floor(safeMonths);
+  const extraDays = Math.round((safeMonths - wholeMonths) * 30);
+  const next = new Date(base.getTime());
+  next.setMonth(next.getMonth() + wholeMonths);
+  if (extraDays > 0) {
+    next.setDate(next.getDate() + extraDays);
+  }
+  return next.toISOString();
+}
+
+export function productCategoryLabel(category: string): string {
+  switch (category) {
+    case 'physical':
+      return 'Physical Product';
+    case 'consultation':
+      return 'Consultation';
+    case 'course':
+      return 'Course';
+    case 'subscription':
+      return 'Subscription';
+    default:
+      return 'Service';
+  }
+}
+
+export function sanitizeTrackingUrl(raw: string | undefined): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 500);
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export function fulfillmentStatusMeta(status?: FulfillmentStatus): {
+  label: string;
+  textClass: string;
+  bgClass: string;
+  borderClass: string;
+  dotColor: string;
+} {
+  switch (status) {
+    case 'CONFIRMED':
+      return {
+        label: 'Confirmed',
+        textClass: 'text-sky-800',
+        bgClass: 'bg-sky-50',
+        borderClass: 'border-sky-200',
+        dotColor: '#0284C7'
+      };
+    case 'PACKED':
+      return {
+        label: 'Packed',
+        textClass: 'text-indigo-800',
+        bgClass: 'bg-indigo-50',
+        borderClass: 'border-indigo-200',
+        dotColor: '#4F46E5'
+      };
+    case 'SHIPPED':
+      return {
+        label: 'Shipped',
+        textClass: 'text-violet-800',
+        bgClass: 'bg-violet-50',
+        borderClass: 'border-violet-200',
+        dotColor: '#7C3AED'
+      };
+    case 'OUT_FOR_DELIVERY':
+      return {
+        label: 'Out for Delivery',
+        textClass: 'text-amber-800',
+        bgClass: 'bg-amber-50',
+        borderClass: 'border-amber-200',
+        dotColor: '#D97706'
+      };
+    case 'DELIVERED':
+      return {
+        label: 'Delivered',
+        textClass: 'text-emerald-800',
+        bgClass: 'bg-emerald-50',
+        borderClass: 'border-emerald-200',
+        dotColor: '#059669'
+      };
+    case 'CANCELLED':
+      return {
+        label: 'Cancelled',
+        textClass: 'text-rose-800',
+        bgClass: 'bg-rose-50',
+        borderClass: 'border-rose-200',
+        dotColor: '#E11D48'
+      };
+    case 'PLACED':
+    default:
+      return {
+        label: 'Order Placed',
+        textClass: 'text-slate-700',
+        bgClass: 'bg-slate-100',
+        borderClass: 'border-slate-200',
+        dotColor: '#475569'
+      };
+  }
+}
+
+export function formatFullShippingAddress(order: {
+  shippingAddressLine?: string;
+  shippingLandmark?: string;
+  shippingCity?: string;
+  shippingState?: string;
+  shippingPincode?: string;
+}): string {
+  const parts = [
+    order.shippingAddressLine?.trim(),
+    order.shippingLandmark?.trim() ? `Landmark: ${order.shippingLandmark.trim()}` : '',
+    [order.shippingCity?.trim(), order.shippingState?.trim()].filter(Boolean).join(', '),
+    order.shippingPincode?.trim() ? `PIN: ${order.shippingPincode.trim()}` : ''
+  ].filter(Boolean);
+  return parts.join(', ');
+}
+
+export function buildShippingTrackingWhatsappUrl(params: {
+  customerWhatsapp: string;
+  customerName: string;
+  orderNumber: string;
+  businessName: string;
+  productName: string;
+  fulfillmentStatus: FulfillmentStatus;
+  courierName?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+  expectedDelivery?: string;
+  isCod?: boolean;
+  payableAmountPaise?: number;
+}): string {
+  const phone = normalizeWhatsappDigits(params.customerWhatsapp);
+  const meta = fulfillmentStatusMeta(params.fulfillmentStatus);
+  const safeUrl = sanitizeTrackingUrl(params.trackingUrl);
+  const lines = [
+    `Namaste ${params.customerName},`,
+    '',
+    `Here is the latest shipping update for your order from *${params.businessName}*:`,
+    '',
+    '*Order Details*',
+    `Order ID: ${params.orderNumber}`,
+    `Product: ${params.productName}`,
+    `Order Status: ${meta.label}`,
+    ...(params.isCod && params.payableAmountPaise
+      ? [`Payment Mode: Cash on Delivery (₹${formatPaisePlain(params.payableAmountPaise)} payable on delivery)`]
+      : []),
+    ...(params.courierName?.trim() ? [`Courier Partner: ${params.courierName.trim()}`] : []),
+    ...(params.trackingNumber?.trim() ? [`Tracking / AWB No.: ${params.trackingNumber.trim()}`] : []),
+    ...(safeUrl ? [`Track Your Shipment: ${safeUrl}`] : []),
+    `Expected Delivery: ${params.expectedDelivery?.trim() || 'Within 5 to 7 business days'}`,
+    '',
+    'Thank you for ordering with us! Reply here if you need any assistance.',
+    '',
+    'Warm regards,',
+    `*Team ${params.businessName}*`
+  ];
+  return `https://wa.me/${phone}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+
 

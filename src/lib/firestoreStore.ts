@@ -14,13 +14,16 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import {
+  computeAccessUntilIso,
+  computeChargesBreakdown,
   emailToStaffDocId,
   generateOpaqueToken,
   generateOrderId,
   generateOrderNumber,
   isValidWhatsappNumber,
   maskWhatsapp,
-  normalizeWhatsappDigits
+  normalizeWhatsappDigits,
+  sanitizeTrackingUrl
 } from '../domain/money';
 import type {
   AuditEntry,
@@ -28,12 +31,14 @@ import type {
   BankTxAnomaly,
   BusinessDivision,
   CreditAnomaly,
+  FulfillmentStatus,
   GlobalPaymentSettings,
   LifecycleStatus,
   NotificationEntry,
   PaymentOrder,
   PayMethod,
   ProductCategory,
+  ProductCharge,
   ProductItem,
   PublicCheckoutDoc,
   StaffRole,
@@ -57,7 +62,7 @@ export class AllSlotsOccupiedError extends Error {
 export function cleanFirestoreData<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) out[k] = v;
+    if (v !== undefined && v !== null) out[k] = v;
   }
   return out as T;
 }
@@ -151,6 +156,17 @@ export async function fetchActiveProducts(): Promise<ProductItem[]> {
   }
 }
 
+export async function fetchProductById(productId: string): Promise<ProductItem | null> {
+  const cleanId = (productId || '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'products', cleanId));
+    return snap.exists() ? (snap.data() as ProductItem) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchAllProductsAdmin(): Promise<ProductItem[]> {
   try {
     const q = query(collection(db, 'products'), limit(200));
@@ -192,6 +208,11 @@ export async function saveBusinessDivision(input: {
   bankName?: string;
   bankBranch?: string;
   webhookUrl?: string;
+  catalogUrl?: string;
+  allowUpi?: boolean;
+  allowBankTransfer?: boolean;
+  allowEmi?: boolean;
+  allowCod?: boolean;
   isDefault?: boolean;
   active?: boolean;
 }): Promise<BusinessDivision> {
@@ -230,6 +251,13 @@ export async function saveBusinessDivision(input: {
       webhookUrl: /^https:\/\//i.test((input.webhookUrl ?? '').trim())
         ? (input.webhookUrl ?? '').trim().slice(0, 500)
         : '',
+      catalogUrl: /^https:\/\//i.test((input.catalogUrl ?? '').trim())
+        ? (input.catalogUrl ?? '').trim().slice(0, 500)
+        : '',
+      allowUpi: input.allowUpi ?? prev?.allowUpi ?? true,
+      allowBankTransfer: input.allowBankTransfer ?? prev?.allowBankTransfer ?? true,
+      allowEmi: input.allowEmi ?? prev?.allowEmi ?? false,
+      allowCod: input.allowCod ?? prev?.allowCod ?? true,
       isDefault: input.isDefault ?? prev?.isDefault ?? false,
       active: input.active ?? (prev ? prev.active : true),
       createdAt: prev ? prev.createdAt : now,
@@ -250,48 +278,304 @@ export async function saveBusinessDivision(input: {
   }
 }
 
+function sanitizeStockQuantity(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.min(1_000_000, Math.max(0, Math.round(n)));
+}
+
+function sanitizeProductImageUrl(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(val) && val.length <= 300_000) {
+    return val;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString().slice(0, 2000);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeIsoDate(raw?: string): string | undefined {
+  const val = (raw || '').trim();
+  if (!val) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(val) ? val : undefined;
+}
+
 export async function saveProductItem(input: {
   id?: string;
   businessId: string;
+  externalId?: string;
   name: string;
   description?: string;
+  imageUrl?: string;
   category: ProductCategory;
   originalAmountPaise: number;
+  baseAmountPaise?: number;
+  charges?: Array<{ label: string; type: 'fixed' | 'percent'; value: number }>;
+  stockQuantity?: number | null;
+  manufacturingDate?: string;
+  expiryDate?: string;
+  durationMonths?: number;
+  allowUpi?: boolean;
+  allowBankTransfer?: boolean;
   allowCod: boolean;
+  allowEmi?: boolean;
+  emiInstallments?: 2 | 3;
   active?: boolean;
 }): Promise<ProductItem> {
   const actor = requireSignedInAdmin();
   const now = new Date().toISOString();
   const id = input.id || `prod_${generateOpaqueToken(6)}`;
   const ref = doc(db, 'products', id);
-  // Enforce: COD is ONLY allowed for physical products, never consultations/services
+  // Enforce: COD is ONLY allowed for physical products; EMI is ONLY allowed for non-physical items
   const safeAllowCod = input.category === 'physical' ? Boolean(input.allowCod) : false;
+  const safeAllowEmi = input.category === 'physical' ? false : Boolean(input.allowEmi);
+  const safeEmiInstallments: 2 | 3 = input.emiInstallments === 2 ? 2 : 3;
+  const safeDurationMonths =
+    input.durationMonths && Number.isFinite(input.durationMonths) && input.durationMonths >= 1
+      ? Math.min(60, Math.round(input.durationMonths))
+      : undefined;
+
+  const basePaise = Math.round(
+    input.baseAmountPaise !== undefined ? input.baseAmountPaise : input.originalAmountPaise
+  );
+  const chargeCalc =
+    Array.isArray(input.charges) && input.charges.length > 0
+      ? computeChargesBreakdown(basePaise, input.charges)
+      : null;
+  const finalAmountPaise = chargeCalc ? chargeCalc.finalAmountPaise : Math.round(input.originalAmountPaise);
+  const safeStock = sanitizeStockQuantity(input.stockQuantity);
+  const safeMfg = input.category === 'physical' ? sanitizeIsoDate(input.manufacturingDate) : undefined;
+  const safeExp = input.category === 'physical' ? sanitizeIsoDate(input.expiryDate) : undefined;
+
   try {
     const existingSnap = input.id ? await getDoc(ref) : null;
+    const prev = existingSnap?.exists() ? (existingSnap.data() as ProductItem) : null;
+    const safeImage =
+      input.imageUrl !== undefined
+        ? sanitizeProductImageUrl(input.imageUrl) || undefined
+        : prev?.imageUrl || undefined;
     const payload: ProductItem = cleanFirestoreData({
       id,
       businessId: input.businessId,
-      name: input.name.trim(),
-      description: input.description?.trim() || '',
+      externalId: (input.externalId ?? prev?.externalId ?? '').trim().slice(0, 100) || undefined,
+      name: input.name.trim().slice(0, 120),
+      description: (input.description?.trim() || '').slice(0, 400),
+      imageUrl: safeImage,
       category: input.category,
-      originalAmountPaise: Math.round(input.originalAmountPaise),
+      originalAmountPaise: finalAmountPaise,
+      baseAmountPaise: chargeCalc && chargeCalc.totalChargesPaise > 0 ? basePaise : undefined,
+      totalChargesPaise: chargeCalc && chargeCalc.totalChargesPaise > 0 ? chargeCalc.totalChargesPaise : undefined,
+      charges: chargeCalc && chargeCalc.charges.length > 0 ? chargeCalc.charges : undefined,
+      stockQuantity: safeStock,
+      manufacturingDate: safeMfg,
+      expiryDate: safeExp,
+      durationMonths: safeDurationMonths,
+      allowUpi: input.allowUpi ?? prev?.allowUpi ?? true,
+      allowBankTransfer: input.allowBankTransfer ?? prev?.allowBankTransfer ?? true,
       allowCod: safeAllowCod,
+      allowEmi: safeAllowEmi,
+      emiInstallments: safeAllowEmi ? safeEmiInstallments : undefined,
       active: input.active ?? true,
-      createdAt: existingSnap?.exists() ? (existingSnap.data() as ProductItem).createdAt : now,
+      createdAt: prev ? prev.createdAt : now,
       updatedAt: now
     });
     await setDoc(ref, payload);
     await writeAuditLog({
       entityType: 'product',
       entityId: id,
-      action: existingSnap?.exists() ? 'product.updated' : 'product.created',
-      detail: `${payload.name} · ${payload.category} · COD ${safeAllowCod ? 'enabled' : 'disabled'}`,
+      action: prev ? 'product.updated' : 'product.created',
+      detail: `${payload.name} · ${payload.category} · ₹${(finalAmountPaise / 100).toFixed(2)} · Stock ${safeStock === undefined ? 'unlimited' : safeStock} · COD ${safeAllowCod ? 'on' : 'off'} · EMI ${safeAllowEmi ? `${safeEmiInstallments}x` : 'off'}`,
       actorUid: actor.uid,
       actorEmail: actor.email
     });
     return payload;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `products/${id}`);
+  }
+}
+
+export async function updateProductStock(
+  product: ProductItem,
+  nextStock: number | null
+): Promise<ProductItem> {
+  const actor = requireSignedInAdmin();
+  const now = new Date().toISOString();
+  const safeStock = sanitizeStockQuantity(nextStock);
+  const { stockQuantity: _ignored, ...rest } = product;
+  const payload: ProductItem = cleanFirestoreData({
+    ...rest,
+    stockQuantity: safeStock,
+    updatedAt: now
+  });
+  try {
+    await setDoc(doc(db, 'products', product.id), payload);
+    await writeAuditLog({
+      entityType: 'product',
+      entityId: product.id,
+      action: 'product.stock_updated',
+      detail: `Updated stock for "${product.name}" to ${safeStock === undefined ? 'unlimited' : safeStock}.`,
+      actorUid: actor.uid,
+      actorEmail: actor.email
+    });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
+  }
+}
+
+export async function toggleProductActive(
+  product: ProductItem,
+  nextActive: boolean
+): Promise<ProductItem> {
+  const actor = requireSignedInAdmin();
+  const now = new Date().toISOString();
+  const payload: ProductItem = cleanFirestoreData({
+    ...product,
+    active: nextActive,
+    updatedAt: now
+  });
+  try {
+    await setDoc(doc(db, 'products', product.id), payload);
+    await writeAuditLog({
+      entityType: 'product',
+      entityId: product.id,
+      action: nextActive ? 'product.shown' : 'product.hidden',
+      detail: `${nextActive ? 'Made visible' : 'Hidden'} catalog item "${product.name}".`,
+      actorUid: actor.uid,
+      actorEmail: actor.email
+    });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
+  }
+}
+
+export interface SyncedCatalogItem {
+  externalId: string;
+  name: string;
+  description?: string;
+  imageUrl?: string;
+  category: ProductCategory;
+  originalAmountPaise: number;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  charges?: ProductCharge[];
+  stockQuantity?: number;
+  manufacturingDate?: string;
+  expiryDate?: string;
+  durationMonths?: number;
+  allowUpi?: boolean;
+  allowBankTransfer?: boolean;
+  allowCod?: boolean;
+  allowEmi?: boolean;
+  emiInstallments?: 2 | 3;
+  active?: boolean;
+}
+
+export async function upsertSyncedProducts(
+  business: BusinessDivision,
+  items: SyncedCatalogItem[]
+): Promise<{ created: number; updated: number; total: number }> {
+  const actor = requireSignedInAdmin();
+  const now = new Date().toISOString();
+  const safeBiz = business.slug.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 32) || 'merchant';
+  let created = 0;
+  let updated = 0;
+
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'products'), where('businessId', '==', business.id), limit(250))
+    );
+    const existingById = new Map<string, ProductItem>();
+    for (const d of existingSnap.docs) {
+      existingById.set(d.id, d.data() as ProductItem);
+    }
+
+    const batch = writeBatch(db);
+    let processed = 0;
+    for (const item of items.slice(0, 100)) {
+      const extKey = item.externalId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 72);
+      if (!extKey || !item.name.trim()) continue;
+      const docId = `ext_${safeBiz}_${extKey}`.slice(0, 118);
+      const prev = existingById.get(docId);
+      const safeAllowCod = item.category === 'physical' ? Boolean(item.allowCod) : false;
+      const safeAllowEmi = item.category === 'physical' ? false : Boolean(item.allowEmi);
+      const safeEmiInstallments: 2 | 3 = item.emiInstallments === 2 ? 2 : 3;
+      const safeDuration =
+        item.durationMonths && Number.isFinite(item.durationMonths) && item.durationMonths >= 1
+          ? Math.min(60, Math.round(item.durationMonths))
+          : undefined;
+      const safeBase = Math.min(
+        50_000_000,
+        Math.max(100, Math.round(item.baseAmountPaise ?? item.originalAmountPaise))
+      );
+      const chargeCalc =
+        Array.isArray(item.charges) && item.charges.length > 0
+          ? computeChargesBreakdown(safeBase, item.charges)
+          : null;
+      const safePaise = chargeCalc
+        ? chargeCalc.finalAmountPaise
+        : Math.min(50_000_000, Math.max(100, Math.round(item.originalAmountPaise)));
+      const safeStock = sanitizeStockQuantity(item.stockQuantity);
+
+      const safeImage =
+        item.imageUrl !== undefined
+          ? sanitizeProductImageUrl(item.imageUrl) || undefined
+          : prev?.imageUrl || undefined;
+      const safeMfg = item.category === 'physical' ? sanitizeIsoDate(item.manufacturingDate) : undefined;
+      const safeExp = item.category === 'physical' ? sanitizeIsoDate(item.expiryDate) : undefined;
+
+      const payload: ProductItem = cleanFirestoreData({
+        id: docId,
+        businessId: business.id,
+        externalId: item.externalId.slice(0, 100),
+        name: item.name.trim().slice(0, 120),
+        description: (item.description || '').trim().slice(0, 400),
+        imageUrl: safeImage,
+        category: item.category,
+        originalAmountPaise: safePaise,
+        baseAmountPaise: chargeCalc && chargeCalc.totalChargesPaise > 0 ? safeBase : undefined,
+        totalChargesPaise: chargeCalc && chargeCalc.totalChargesPaise > 0 ? chargeCalc.totalChargesPaise : undefined,
+        charges: chargeCalc && chargeCalc.charges.length > 0 ? chargeCalc.charges : undefined,
+        stockQuantity: safeStock,
+        manufacturingDate: safeMfg,
+        expiryDate: safeExp,
+        durationMonths: safeDuration,
+        allowUpi: item.allowUpi ?? prev?.allowUpi ?? true,
+        allowBankTransfer: item.allowBankTransfer ?? prev?.allowBankTransfer ?? true,
+        allowCod: safeAllowCod,
+        allowEmi: safeAllowEmi,
+        emiInstallments: safeAllowEmi ? safeEmiInstallments : undefined,
+        active: item.active !== false,
+        createdAt: prev ? prev.createdAt : now,
+        updatedAt: now
+      });
+      batch.set(doc(db, 'products', docId), payload);
+      if (prev) updated++;
+      else created++;
+      processed++;
+    }
+
+    if (processed > 0) {
+      await batch.commit();
+      await writeAuditLog({
+        entityType: 'catalog_sync',
+        entityId: business.id,
+        action: 'catalog.synced',
+        detail: `Synced ${processed} item(s) from ${business.name} (${created} new, ${updated} updated).`,
+        actorUid: actor.uid,
+        actorEmail: actor.email
+      });
+    }
+    return { created, updated, total: processed };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'products');
   }
 }
 
@@ -660,17 +944,38 @@ export async function deleteStaffUser(docId: string, email: string): Promise<voi
 }
 
 // ---------- Smart Decimal Matching Order Creation (Atomic Firestore Transaction) ----------
+export interface DeliveryAddressInput {
+  shippingName: string;
+  shippingPhone: string;
+  shippingAddressLine: string;
+  shippingLandmark?: string;
+  shippingPincode: string;
+  shippingCity: string;
+  shippingState: string;
+}
+
 export interface CreateCheckoutInput {
   business: BusinessDivision;
   productId?: string;
   productName: string;
   productCategory: ProductCategory;
   originalAmountPaise: number;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  chargesSummary?: string;
   allowCod: boolean;
   paymentMethod: PayMethod;
   customerName: string;
   customerWhatsapp: string;
   customerEmail?: string;
+  deliveryAddress?: DeliveryAddressInput;
+  expectedDelivery?: string;
+  isEmi?: boolean;
+  emiInstallmentNumber?: number;
+  emiTotalInstallments?: 2 | 3;
+  emiDurationMonths?: number;
+  emiAccessMonths?: number;
+  emiTotalAmountPaise?: number;
 }
 
 export async function createSmartDecimalOrder(
@@ -696,20 +1001,52 @@ export async function createSmartDecimalOrder(
   }
 
   const settings = await fetchGlobalSettings();
-  const reservationMs = settings.reservationMinutes * 60_000;
-  const cooldownMs = settings.cooldownHours * 3600_000;
+  const reservationMs = Math.round(Number(settings.reservationMinutes || DEFAULT_RESERVATION_MINUTES) * 60_000);
+  const cooldownMs = Math.round(Number(settings.cooldownHours || DEFAULT_COOLDOWN_HOURS) * 3600_000);
   const originalPaise = Math.round(input.originalAmountPaise);
   if (!Number.isSafeInteger(originalPaise) || originalPaise < 100 || originalPaise > 50_000_000) {
     throw new Error('Amount must be between ₹1.00 and ₹5,00,000.00.');
   }
+
+  const safeBasePaise =
+    input.totalChargesPaise &&
+    Math.round(input.totalChargesPaise) > 0 &&
+    input.baseAmountPaise &&
+    Math.round(input.baseAmountPaise) >= 100
+      ? Math.round(input.baseAmountPaise)
+      : undefined;
+  const safeChargesPaise =
+    safeBasePaise !== undefined && input.totalChargesPaise
+      ? Math.round(input.totalChargesPaise)
+      : undefined;
+  const safeChargesSummary =
+    safeChargesPaise !== undefined && input.chargesSummary
+      ? input.chargesSummary.trim().slice(0, 300)
+      : undefined;
 
   const orderId = generateOrderId();
   const orderNumber = generateOrderNumber();
   const accessToken = generateOpaqueToken(24);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const expiresAtMs = nowMs + reservationMs;
-  const cooldownUntilMs = expiresAtMs + cooldownMs;
+  const expiresAtMs = Math.round(nowMs + reservationMs);
+  const cooldownUntilMs = Math.round(expiresAtMs + cooldownMs);
+  const cleanBusinessName = input.business.name.trim().slice(0, 100);
+  const cleanProductId = input.productId ? input.productId.trim().slice(0, 120) : undefined;
+  const cleanBrandColor = (input.business.brandColor || '#0F5132').slice(0, 16);
+  const expectedDelivery =
+    input.productCategory === 'physical'
+      ? (input.expectedDelivery?.trim() || '5–7 business days').slice(0, 60)
+      : undefined;
+
+  const addr = input.deliveryAddress;
+  const cleanShippingName = addr?.shippingName?.trim().slice(0, 120);
+  const cleanShippingPhone = addr?.shippingPhone ? normalizeWhatsappDigits(addr.shippingPhone).slice(0, 20) : undefined;
+  const cleanShippingAddressLine = addr?.shippingAddressLine?.trim().slice(0, 400);
+  const cleanShippingLandmark = addr?.shippingLandmark?.trim().slice(0, 160);
+  const cleanShippingPincode = addr?.shippingPincode?.replace(/\D/g, '').slice(0, 10);
+  const cleanShippingCity = addr?.shippingCity?.trim().slice(0, 80);
+  const cleanShippingState = addr?.shippingState?.trim().slice(0, 80);
 
   if (input.paymentMethod === 'COD') {
     const order: PaymentOrder = cleanFirestoreData({
@@ -717,33 +1054,47 @@ export async function createSmartDecimalOrder(
       orderNumber,
       accessToken,
       businessId: input.business.id,
-      businessName: input.business.name,
-      productId: input.productId,
+      businessName: cleanBusinessName,
+      productId: cleanProductId,
       productName: input.productName.trim().slice(0, 140),
       productCategory: input.productCategory,
       paymentMethod: 'COD' as PayMethod,
       originalAmountPaise: originalPaise,
       discountPaise: 0,
       payableAmountPaise: originalPaise,
+      baseAmountPaise: safeBasePaise,
+      totalChargesPaise: safeChargesPaise,
+      chargesSummary: safeChargesSummary,
       currency: 'INR' as const,
       customerName: cleanName.slice(0, 120),
-      customerWhatsapp: cleanWhatsapp,
-      customerEmail: cleanEmail,
-      status: 'PAYMENT_PENDING' as LifecycleStatus,
+      customerWhatsapp: cleanWhatsapp.slice(0, 20),
+      customerEmail: cleanEmail.slice(0, 160),
+      status: 'PAYMENT_VERIFICATION_PENDING' as LifecycleStatus,
       expiresAtMs,
       cooldownUntilMs,
+      submittedAt: nowIso,
       creditAnomaly: 'none' as CreditAnomaly,
       emailStatus: 'none' as const,
+      shippingName: cleanShippingName || cleanName.slice(0, 120),
+      shippingPhone: cleanShippingPhone || cleanWhatsapp.slice(0, 20),
+      shippingAddressLine: cleanShippingAddressLine,
+      shippingLandmark: cleanShippingLandmark || undefined,
+      shippingPincode: cleanShippingPincode,
+      shippingCity: cleanShippingCity,
+      shippingState: cleanShippingState,
+      expectedDelivery,
+      fulfillmentStatus: 'PLACED' as FulfillmentStatus,
       createdAt: nowIso,
       updatedAt: nowIso
     });
 
+    // Only store non-PII delivery summary on unauthenticated public_checkouts
     const publicCheckout: PublicCheckoutDoc = cleanFirestoreData({
       orderId,
       orderNumber,
       businessId: input.business.id,
-      businessName: input.business.name,
-      brandColor: input.business.brandColor,
+      businessName: cleanBusinessName,
+      brandColor: cleanBrandColor,
       productName: order.productName,
       productCategory: order.productCategory,
       allowCod: true,
@@ -751,10 +1102,19 @@ export async function createSmartDecimalOrder(
       originalAmountPaise: originalPaise,
       discountPaise: 0,
       payableAmountPaise: originalPaise,
+      baseAmountPaise: safeBasePaise,
+      totalChargesPaise: safeChargesPaise,
+      chargesSummary: safeChargesSummary,
       customerName: order.customerName,
       customerWhatsappMasked: maskWhatsapp(cleanWhatsapp),
-      status: 'PAYMENT_PENDING' as LifecycleStatus,
+      status: 'PAYMENT_VERIFICATION_PENDING' as LifecycleStatus,
       expiresAtMs,
+      submittedAt: nowIso,
+      shippingCity: cleanShippingCity,
+      shippingState: cleanShippingState,
+      shippingPincode: cleanShippingPincode,
+      expectedDelivery,
+      fulfillmentStatus: 'PLACED' as FulfillmentStatus,
       createdAt: nowIso,
       updatedAt: nowIso
     });
@@ -764,9 +1124,16 @@ export async function createSmartDecimalOrder(
       batch.set(doc(db, 'orders', orderId), order);
       batch.set(doc(db, 'public_checkouts', accessToken), publicCheckout);
       await batch.commit();
+      void logPaymentAttemptEvent({
+        orderId,
+        accessToken,
+        method: 'COD',
+        event: 'cod_order_placed',
+        note: `COD order placed${cleanShippingPincode ? ` (PIN ${cleanShippingPincode})` : ''}`.slice(0, 300)
+      });
       return { order, publicCheckout, accessToken };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId} (COD batch)`);
     }
   }
 
@@ -795,38 +1162,58 @@ export async function createSmartDecimalOrder(
           if (nowMs < Number(data.cooldownUntilMs || 0)) return null;
         }
 
+        const isPhysical = input.productCategory === 'physical';
         const order: PaymentOrder = cleanFirestoreData({
           id: orderId,
           orderNumber,
           accessToken,
           businessId: input.business.id,
-          businessName: input.business.name,
-          productId: input.productId,
+          businessName: cleanBusinessName,
+          productId: cleanProductId,
           productName: input.productName.trim().slice(0, 140),
           productCategory: input.productCategory,
           paymentMethod: input.paymentMethod,
           originalAmountPaise: originalPaise,
           discountPaise,
           payableAmountPaise: payablePaise,
+          baseAmountPaise: safeBasePaise,
+          totalChargesPaise: safeChargesPaise,
+          chargesSummary: safeChargesSummary,
           currency: 'INR' as const,
           customerName: cleanName.slice(0, 120),
-          customerWhatsapp: cleanWhatsapp,
-          customerEmail: cleanEmail,
+          customerWhatsapp: cleanWhatsapp.slice(0, 20),
+          customerEmail: cleanEmail.slice(0, 160),
           status: 'PAYMENT_PENDING' as LifecycleStatus,
           expiresAtMs,
           cooldownUntilMs,
           creditAnomaly: 'none' as CreditAnomaly,
           emailStatus: 'none' as const,
+          isEmi: input.isEmi ? true : undefined,
+          emiInstallmentNumber: input.isEmi ? input.emiInstallmentNumber : undefined,
+          emiTotalInstallments: input.isEmi ? input.emiTotalInstallments : undefined,
+          emiDurationMonths: input.isEmi ? input.emiDurationMonths : undefined,
+          emiAccessMonths: input.isEmi ? input.emiAccessMonths : undefined,
+          emiTotalAmountPaise: input.isEmi ? input.emiTotalAmountPaise : undefined,
+          shippingName: isPhysical ? cleanShippingName || cleanName.slice(0, 120) : undefined,
+          shippingPhone: isPhysical ? cleanShippingPhone || cleanWhatsapp.slice(0, 20) : undefined,
+          shippingAddressLine: isPhysical ? cleanShippingAddressLine : undefined,
+          shippingLandmark: isPhysical && cleanShippingLandmark ? cleanShippingLandmark : undefined,
+          shippingPincode: isPhysical ? cleanShippingPincode : undefined,
+          shippingCity: isPhysical ? cleanShippingCity : undefined,
+          shippingState: isPhysical ? cleanShippingState : undefined,
+          expectedDelivery: isPhysical ? expectedDelivery : undefined,
+          fulfillmentStatus: isPhysical ? ('PLACED' as FulfillmentStatus) : undefined,
           createdAt: nowIso,
           updatedAt: nowIso
         });
 
+        // Only store non-PII delivery summary on unauthenticated public_checkouts
         const publicCheckout: PublicCheckoutDoc = cleanFirestoreData({
           orderId,
           orderNumber,
           businessId: input.business.id,
-          businessName: input.business.name,
-          brandColor: input.business.brandColor,
+          businessName: cleanBusinessName,
+          brandColor: cleanBrandColor,
           productName: order.productName,
           productCategory: order.productCategory,
           allowCod: safeAllowCod,
@@ -834,10 +1221,24 @@ export async function createSmartDecimalOrder(
           originalAmountPaise: originalPaise,
           discountPaise,
           payableAmountPaise: payablePaise,
+          baseAmountPaise: order.baseAmountPaise,
+          totalChargesPaise: order.totalChargesPaise,
+          chargesSummary: order.chargesSummary,
           customerName: order.customerName,
           customerWhatsappMasked: maskWhatsapp(cleanWhatsapp),
           status: 'PAYMENT_PENDING' as LifecycleStatus,
           expiresAtMs,
+          isEmi: input.isEmi ? true : undefined,
+          emiInstallmentNumber: input.isEmi ? input.emiInstallmentNumber : undefined,
+          emiTotalInstallments: input.isEmi ? input.emiTotalInstallments : undefined,
+          emiDurationMonths: input.isEmi ? input.emiDurationMonths : undefined,
+          emiAccessMonths: input.isEmi ? input.emiAccessMonths : undefined,
+          emiTotalAmountPaise: input.isEmi ? input.emiTotalAmountPaise : undefined,
+          shippingCity: isPhysical ? cleanShippingCity : undefined,
+          shippingState: isPhysical ? cleanShippingState : undefined,
+          shippingPincode: isPhysical ? cleanShippingPincode : undefined,
+          expectedDelivery: isPhysical ? expectedDelivery : undefined,
+          fulfillmentStatus: isPhysical ? ('PLACED' as FulfillmentStatus) : undefined,
           createdAt: nowIso,
           updatedAt: nowIso
         });
@@ -1032,6 +1433,10 @@ export async function verifyOrderByAdmin(input: {
     throw new Error('You must confirm that you checked the actual credit in the central bank account before verifying.');
   }
   const nowIso = new Date().toISOString();
+  const emiAccessUntil =
+    input.order.isEmi && input.order.emiAccessMonths
+      ? computeAccessUntilIso(nowIso, input.order.emiAccessMonths)
+      : undefined;
   const patch = cleanFirestoreData({
     status: 'VERIFIED' as LifecycleStatus,
     bankCreditConfirmed: true,
@@ -1043,6 +1448,7 @@ export async function verifyOrderByAdmin(input: {
     adminBankCreditTime: (input.bankCreditTime?.trim() || nowIso).slice(0, 120),
     adminNotes: (input.adminNotes?.trim() || '').slice(0, 2000),
     creditAnomaly: input.creditAnomaly || 'none',
+    emiAccessUntil,
     updatedAt: nowIso
   });
 
@@ -1057,11 +1463,15 @@ export async function verifyOrderByAdmin(input: {
     const batch = writeBatch(db);
     batch.update(doc(db, 'orders', input.order.id), patch);
     if (pubSnap.exists()) {
-      batch.update(pubRef, {
-        status: 'VERIFIED',
-        verifiedAt: nowIso,
-        updatedAt: nowIso
-      });
+      batch.update(
+        pubRef,
+        cleanFirestoreData({
+          status: 'VERIFIED',
+          verifiedAt: nowIso,
+          emiAccessUntil,
+          updatedAt: nowIso
+        })
+      );
     }
     if (resSnap?.exists()) {
       batch.update(resRef, {
@@ -1213,6 +1623,76 @@ export async function recordManualRefundByAdmin(input: {
       entityId: input.order.id,
       action: `refund.${input.refundStatus.toLowerCase()}`,
       detail: `₹${(patch.refundAmountPaise / 100).toFixed(2)} — ${patch.refundReason}`,
+      actorUid: actor.uid,
+      actorEmail: actor.email
+    });
+    return { ...input.order, ...patch };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${input.order.id}`);
+  }
+}
+
+export async function updateOrderFulfillmentByAdmin(input: {
+  order: PaymentOrder;
+  fulfillmentStatus: FulfillmentStatus;
+  courierName?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+  expectedDelivery?: string;
+  shippingNotes?: string;
+}): Promise<PaymentOrder> {
+  const actor = requireSignedInAdmin();
+  const rawTrack = (input.trackingUrl || '').trim();
+  const safeTrackUrl = rawTrack ? sanitizeTrackingUrl(rawTrack) : '';
+  if (rawTrack && !safeTrackUrl) {
+    throw new Error('Tracking link must start with https:// or http://');
+  }
+  const nowIso = new Date().toISOString();
+  const isShippedStatus =
+    input.fulfillmentStatus === 'SHIPPED' || input.fulfillmentStatus === 'OUT_FOR_DELIVERY';
+  const patch = cleanFirestoreData({
+    fulfillmentStatus: input.fulfillmentStatus,
+    courierName: (input.courierName || '').trim().slice(0, 80),
+    trackingNumber: (input.trackingNumber || '').trim().slice(0, 80),
+    trackingUrl: safeTrackUrl,
+    expectedDelivery: (input.expectedDelivery || input.order.expectedDelivery || '5–7 business days')
+      .trim()
+      .slice(0, 60),
+    shippingNotes: (input.shippingNotes || '').trim().slice(0, 500),
+    shippedAt:
+      isShippedStatus && !input.order.shippedAt ? nowIso : input.order.shippedAt || undefined,
+    deliveredAt:
+      input.fulfillmentStatus === 'DELIVERED' && !input.order.deliveredAt
+        ? nowIso
+        : input.order.deliveredAt || undefined,
+    updatedAt: nowIso
+  });
+
+  const pubRef = input.order.accessToken ? doc(db, 'public_checkouts', input.order.accessToken) : null;
+  try {
+    const pubSnap = pubRef ? await getDoc(pubRef) : null;
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', input.order.id), patch);
+    if (pubRef && pubSnap?.exists()) {
+      batch.update(
+        pubRef,
+        cleanFirestoreData({
+          fulfillmentStatus: patch.fulfillmentStatus,
+          courierName: patch.courierName,
+          trackingNumber: patch.trackingNumber,
+          trackingUrl: patch.trackingUrl,
+          expectedDelivery: patch.expectedDelivery,
+          updatedAt: nowIso
+        })
+      );
+    }
+    await batch.commit();
+    await writeAuditLog({
+      orderId: input.order.id,
+      entityType: 'order',
+      entityId: input.order.id,
+      action: `fulfillment.${input.fulfillmentStatus.toLowerCase()}`,
+      detail: `${input.order.orderNumber} -> ${input.fulfillmentStatus}${patch.courierName ? ` (${patch.courierName}` : ''}${patch.trackingNumber ? ` #${patch.trackingNumber}` : ''}${patch.courierName ? ')' : ''}`,
       actorUid: actor.uid,
       actorEmail: actor.email
     });

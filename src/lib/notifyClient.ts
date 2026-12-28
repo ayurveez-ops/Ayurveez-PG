@@ -151,6 +151,34 @@ export function safeImageUrl(raw?: string): string {
   return '';
 }
 
+/**
+ * Converts Google Drive sharing URLs into direct embeddable thumbnail URLs
+ * while still validating uploaded data URLs and HTTPS image links.
+ */
+export function normalizeProductImageUrl(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 300_000) {
+    return val;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+      const idParam = parsed.searchParams.get('id');
+      const fileId = fileMatch?.[1] || (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam) ? idParam : '');
+      if (fileId) {
+        return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w600`;
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 export interface WebhookDispatchResult {
   ok: boolean;
   skipped?: boolean;
@@ -246,6 +274,70 @@ export async function dispatchAdminWebhookEvent(params: {
   }
 }
 
+export async function dispatchFulfillmentWebhookEvent(params: {
+  order: PaymentOrder;
+}): Promise<WebhookDispatchResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Sign in again to sync shipping update.' };
+  }
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    return { ok: false, code: 'TOKEN_ERROR', error: 'Unable to retrieve authentication token.' };
+  }
+  const event = params.order.fulfillmentStatus === 'SHIPPED' ? 'ORDER_SHIPPED' : 'FULFILLMENT_UPDATED';
+  try {
+    const res = await fetch('/api/dispatch-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        accessToken: params.order.accessToken,
+        businessId: params.order.businessId,
+        businessName: params.order.businessName,
+        event,
+        force: true,
+        fulfillmentStatus: params.order.fulfillmentStatus || 'PLACED',
+        courierName: params.order.courierName || '',
+        trackingNumber: params.order.trackingNumber || '',
+        trackingUrl: params.order.trackingUrl || '',
+        expectedDelivery: params.order.expectedDelivery || '5–7 business days',
+        customerEmail: params.order.customerEmail || '',
+        customerWhatsapp: params.order.customerWhatsapp || '',
+        deliveryAddress: params.order.shippingAddressLine
+          ? {
+              name: params.order.shippingName || params.order.customerName,
+              phone: params.order.shippingPhone || params.order.customerWhatsapp,
+              addressLine: params.order.shippingAddressLine,
+              landmark: params.order.shippingLandmark || '',
+              pincode: params.order.shippingPincode || '',
+              city: params.order.shippingCity || '',
+              state: params.order.shippingState || ''
+            }
+          : undefined
+      })
+    });
+    const data = (await res.json().catch(() => ({}))) as WebhookDispatchResult;
+    if (res.ok && data.ok) return data;
+    return {
+      ok: false,
+      code: data.code,
+      httpStatus: data.httpStatus ?? res.status,
+      error: data.error || `Shipping sync returned HTTP ${res.status}.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Unable to reach webhook dispatcher.'
+    };
+  }
+}
+
 /**
  * Sends a signed WEBHOOK_TEST ping from the Guide Setup page to verify
  * both URL connectivity and matching YOUPI_WEBHOOK_SECRET across deployments.
@@ -297,3 +389,112 @@ export async function sendTestWebhook(params: {
     };
   }
 }
+
+/**
+ * Best-effort notification when a division's details, theme, or catalog products change.
+ * Connected merchant websites can refresh their synced catalog immediately on receipt.
+ */
+export async function dispatchCatalogUpdatedWebhook(params: {
+  businessId: string;
+  businessName: string;
+  changeType: 'division_updated' | 'product_saved' | 'product_deleted';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    const idToken = await user.getIdToken();
+    await fetch('/api/dispatch-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        event: 'CATALOG_UPDATED',
+        businessId: params.businessId,
+        businessName: params.businessName,
+        changeType: params.changeType
+      })
+    });
+  } catch {
+    // Best-effort sync; never block catalog management UI
+  }
+}
+
+export interface MerchantCatalogFetchResult {
+  ok: boolean;
+  targetUrl?: string;
+  count?: number;
+  items?: Array<{
+    externalId: string;
+    name: string;
+    description: string;
+    category: 'physical' | 'consultation' | 'service' | 'course' | 'subscription';
+    originalAmountPaise: number;
+    baseAmountPaise?: number;
+    totalChargesPaise?: number;
+    charges?: Array<{
+      label: string;
+      type: 'fixed' | 'percent';
+      value: number;
+      amountPaise: number;
+    }>;
+    stockQuantity?: number;
+    durationMonths?: number;
+    allowCod: boolean;
+    allowEmi: boolean;
+    emiInstallments?: 2 | 3;
+    active: boolean;
+  }>;
+  code?: string;
+  httpStatus?: number;
+  error?: string;
+}
+
+export async function fetchMerchantCatalogFromServer(params: {
+  businessId: string;
+  catalogUrl?: string;
+}): Promise<MerchantCatalogFetchResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Sign in as admin to sync merchant catalog.' };
+  }
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    return { ok: false, code: 'TOKEN_ERROR', error: 'Unable to retrieve authentication token.' };
+  }
+
+  try {
+    const res = await fetch('/api/fetch-merchant-catalog', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        businessId: params.businessId,
+        catalogUrl: params.catalogUrl?.trim() || undefined
+      })
+    });
+    const data = (await res.json().catch(() => ({}))) as MerchantCatalogFetchResult;
+    if (res.ok && data.ok) {
+      return data;
+    }
+    return {
+      ok: false,
+      code: data.code,
+      httpStatus: data.httpStatus ?? res.status,
+      targetUrl: data.targetUrl,
+      error: data.error || `Catalog sync returned HTTP ${res.status}.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Unable to reach /api/fetch-merchant-catalog.'
+    };
+  }
+}
+

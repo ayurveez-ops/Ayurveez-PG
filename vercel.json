@@ -13,6 +13,10 @@
       "maxDuration": 15,
       "includeFiles": "api/lib/**"
     },
+    "api/fetch-merchant-catalog.ts": {
+      "maxDuration": 15,
+      "includeFiles": "api/lib/**"
+    },
     "api/youpi-sync.ts": {
       "maxDuration": 15,
       "includeFiles": "api/lib/**"
@@ -46,6 +50,10 @@
     {
       "source": "/api/dispatch-webhook",
       "destination": "/api/dispatch-webhook"
+    },
+    {
+      "source": "/api/fetch-merchant-catalog",
+      "destination": "/api/fetch-merchant-catalog"
     },
     {
       "source": "/api/youpi/sync",

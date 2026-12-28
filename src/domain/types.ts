@@ -1,6 +1,6 @@
 export type StaffRole = 'super_admin' | 'finance_admin' | 'read_only';
 
-export type ProductCategory = 'physical' | 'consultation' | 'service';
+export type ProductCategory = 'physical' | 'consultation' | 'service' | 'course' | 'subscription';
 
 export type PayMethod = 'UPI_QR' | 'UPI_INTENT' | 'BANK_TRANSFER' | 'COD';
 
@@ -18,6 +18,15 @@ export type LifecycleStatus =
 
 export type CreditAnomaly = 'none' | 'underpaid' | 'overpaid' | 'duplicate' | 'late' | 'unmatched';
 export type BankTxAnomaly = 'none' | 'duplicate' | 'reused' | 'underpaid' | 'overpaid' | 'late' | 'unmatched';
+
+export type FulfillmentStatus =
+  | 'PLACED'
+  | 'CONFIRMED'
+  | 'PACKED'
+  | 'SHIPPED'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'CANCELLED';
 
 export interface BusinessDivision {
   id: string;
@@ -39,6 +48,11 @@ export interface BusinessDivision {
   bankName?: string;
   bankBranch?: string;
   webhookUrl?: string;
+  catalogUrl?: string;
+  allowUpi?: boolean;
+  allowBankTransfer?: boolean;
+  allowEmi?: boolean;
+  allowCod?: boolean;
   isDefault?: boolean;
   active: boolean;
   createdAt: string;
@@ -73,14 +87,39 @@ export interface StaffUser {
   updatedAt: string;
 }
 
+export interface ProductCharge {
+  label: string;
+  type: 'fixed' | 'percent';
+  value: number;
+  amountPaise: number;
+}
+
 export interface ProductItem {
   id: string;
   businessId: string;
+  externalId?: string;
   name: string;
   description?: string;
+  imageUrl?: string;
   category: ProductCategory;
+  /** Final checkout price (baseAmountPaise + totalChargesPaise) in integer paise */
   originalAmountPaise: number;
+  /** Optional base MRP before extra charges (defaults to originalAmountPaise on legacy items) */
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  charges?: ProductCharge[];
+  /** Optional available stock count (0..1000000); omit for unlimited/untracked items */
+  stockQuantity?: number;
+  /** Optional manufacturing date (YYYY-MM-DD) for physical products */
+  manufacturingDate?: string;
+  /** Optional expiry date (YYYY-MM-DD) for physical products */
+  expiryDate?: string;
+  durationMonths?: number;
+  allowUpi?: boolean;
+  allowBankTransfer?: boolean;
   allowCod: boolean;
+  allowEmi?: boolean;
+  emiInstallments?: 2 | 3;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -140,6 +179,31 @@ export interface PaymentOrder {
   refundReason?: string;
   refundReference?: string;
   refundedAt?: string;
+  isEmi?: boolean;
+  emiInstallmentNumber?: number;
+  emiTotalInstallments?: number;
+  emiDurationMonths?: number;
+  emiAccessMonths?: number;
+  emiTotalAmountPaise?: number;
+  emiAccessUntil?: string;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  chargesSummary?: string;
+  shippingName?: string;
+  shippingPhone?: string;
+  shippingAddressLine?: string;
+  shippingLandmark?: string;
+  shippingPincode?: string;
+  shippingCity?: string;
+  shippingState?: string;
+  expectedDelivery?: string;
+  fulfillmentStatus?: FulfillmentStatus;
+  courierName?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+  shippedAt?: string;
+  deliveredAt?: string;
+  shippingNotes?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -165,6 +229,24 @@ export interface PublicCheckoutDoc {
   expiresAtMs: number;
   submittedAt?: string;
   verifiedAt?: string;
+  isEmi?: boolean;
+  emiInstallmentNumber?: number;
+  emiTotalInstallments?: number;
+  emiDurationMonths?: number;
+  emiAccessMonths?: number;
+  emiTotalAmountPaise?: number;
+  emiAccessUntil?: string;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  chargesSummary?: string;
+  shippingCity?: string;
+  shippingState?: string;
+  shippingPincode?: string;
+  expectedDelivery?: string;
+  fulfillmentStatus?: FulfillmentStatus;
+  courierName?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
   createdAt: string;
   updatedAt: string;
 }

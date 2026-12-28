@@ -443,6 +443,28 @@ export function OrderVerifyModal({
                   <div className="text-xs text-slate-500">Payment Submitted</div>
                   <div className="text-slate-800">{formatTimestamp(order.submittedAt)}</div>
                 </div>
+                {(order.shippingAddressLine || order.shippingPincode) && (
+                  <div className="sm:col-span-2 pt-2.5 border-t border-slate-100 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">Delivery Address</span>
+                      <span className="text-[11px] font-medium text-emerald-700">
+                        Expected: {order.expectedDelivery || '5–7 business days'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-800 leading-relaxed">
+                      {[
+                        order.shippingName || order.customerName,
+                        order.shippingAddressLine,
+                        order.shippingLandmark ? `Landmark: ${order.shippingLandmark}` : '',
+                        [order.shippingCity, order.shippingState].filter(Boolean).join(', '),
+                        order.shippingPincode ? `PIN: ${order.shippingPincode}` : '',
+                        order.shippingPhone ? `Phone: ${order.shippingPhone}` : ''
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Notification Actions (Post Verification / Rejection / Failure) */}

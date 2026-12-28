@@ -4,6 +4,7 @@ import { checkRateLimit, claimIdempotencyKey } from './lib/redis.js';
 import {
   fetchPublicBusinessRecord,
   fetchPublicCheckoutSnapshot,
+  fetchPublicProductsList,
   getWebhookSecret,
   mapMethodAlias,
   mapStatusToGatewayEvent,
@@ -62,6 +63,9 @@ const ADMIN_ONLY_EVENTS = new Set([
   'FAILED',
   'REFUND_PENDING',
   'REFUNDED',
+  'CATALOG_UPDATED',
+  'FULFILLMENT_UPDATED',
+  'ORDER_SHIPPED',
   'WEBHOOK_TEST',
   'TEST'
 ]);
@@ -177,6 +181,46 @@ export default async function handler(req: NodeReq, res: NodeRes) {
       timestamp: nowIso,
       source: 'ayurveez-pg.vercel.app'
     };
+  } else if (gatewayEvent === 'CATALOG_UPDATED') {
+    if (!businessId) {
+      sendJson(res, 400, { ok: false, error: 'businessId is required for CATALOG_UPDATED.' });
+      return;
+    }
+    const products = await fetchPublicProductsList(businessId, { includeInactive: true });
+    const nowIso = new Date().toISOString();
+    payload = {
+      event: 'CATALOG_UPDATED',
+      status: 'CATALOG_UPDATED',
+      businessId,
+      businessName: businessName || '',
+      changeType: String(body.changeType || 'updated').slice(0, 40),
+      productCount: products.length,
+      products: products.map((p) => {
+        const outOfStock = !p.active || p.stockQuantity === 0;
+        return {
+          id: p.id,
+          externalId: p.externalId || undefined,
+          name: p.name,
+          category: p.category,
+          amount: formatRupeesPlain(p.originalAmountPaise),
+          amountPaise: p.originalAmountPaise,
+          baseAmountPaise: p.baseAmountPaise,
+          totalChargesPaise: p.totalChargesPaise,
+          charges: p.charges.length > 0 ? p.charges : undefined,
+          stockQuantity: p.stockQuantity,
+          durationMonths: p.durationMonths || undefined,
+          allowCod: p.allowCod,
+          allowEmi: p.allowEmi,
+          emiInstallments: p.allowEmi ? p.emiInstallments || 3 : undefined,
+          active: p.active,
+          outOfStock,
+          availabilityStatus: outOfStock ? 'OUT_OF_STOCK' : 'IN_STOCK'
+        };
+      }),
+      triggeredBy: verifiedAdminEmail,
+      timestamp: nowIso,
+      source: 'ayurveez-pg.vercel.app'
+    };
   } else {
     if (!accessToken) {
       sendJson(res, 400, { ok: false, error: 'accessToken is required to verify authoritative order state.' });
@@ -202,12 +246,36 @@ export default async function handler(req: NodeReq, res: NodeRes) {
     businessName = snapshot.businessName;
     orderIdForIdem = snapshot.orderId;
 
-    const finalEvent = authoritativeEvent;
+    const finalEvent =
+      gatewayEvent === 'FULFILLMENT_UPDATED' || gatewayEvent === 'ORDER_SHIPPED'
+        ? gatewayEvent
+        : authoritativeEvent;
     const effectiveUtr =
       (isAdminEvent ? String(body.bankUtr || '').trim() : '') || snapshot.customerUtr || '';
     const effectiveReason =
       snapshot.rejectionReason || (isAdminEvent ? String(body.reason || '').trim().slice(0, 400) : '');
     const nowIso = new Date().toISOString();
+    const isFulfillmentPush = finalEvent === 'FULFILLMENT_UPDATED' || finalEvent === 'ORDER_SHIPPED';
+    const effectiveFulfillment =
+      (isAdminEvent ? String(body.fulfillmentStatus || '').trim().toUpperCase() : '') ||
+      snapshot.fulfillmentStatus ||
+      undefined;
+    const effectiveCourier =
+      (isAdminEvent ? String(body.courierName || '').trim().slice(0, 80) : '') ||
+      snapshot.courierName ||
+      undefined;
+    const effectiveTrackNo =
+      (isAdminEvent ? String(body.trackingNumber || '').trim().slice(0, 80) : '') ||
+      snapshot.trackingNumber ||
+      undefined;
+    const effectiveTrackUrl =
+      (isAdminEvent ? String(body.trackingUrl || '').trim().slice(0, 500) : '') ||
+      snapshot.trackingUrl ||
+      undefined;
+    const effectiveExpected =
+      (isAdminEvent ? String(body.expectedDelivery || '').trim().slice(0, 60) : '') ||
+      snapshot.expectedDelivery ||
+      (snapshot.productCategory === 'physical' ? '5–7 business days' : undefined);
 
     payload = {
       event: finalEvent,
@@ -223,6 +291,9 @@ export default async function handler(req: NodeReq, res: NodeRes) {
       amountPaise: snapshot.payableAmountPaise,
       originalAmountPaise: snapshot.originalAmountPaise,
       discountPaise: snapshot.discountPaise,
+      baseAmountPaise: snapshot.baseAmountPaise,
+      totalChargesPaise: snapshot.totalChargesPaise,
+      chargesSummary: snapshot.chargesSummary || undefined,
       currency: 'INR',
       method: mapMethodAlias(snapshot.paymentMethod),
       paymentMethod: snapshot.paymentMethod,
@@ -232,21 +303,47 @@ export default async function handler(req: NodeReq, res: NodeRes) {
       rejectionReason: effectiveReason,
       submittedAt: snapshot.submittedAt || undefined,
       verifiedAt: snapshot.verifiedAt || undefined,
+      expectedDelivery: effectiveExpected,
+      fulfillmentStatus: effectiveFulfillment,
+      courierName: effectiveCourier,
+      trackingNumber: effectiveTrackNo,
+      trackingUrl: effectiveTrackUrl,
+      shippingSummary:
+        snapshot.shippingCity || snapshot.shippingState || snapshot.shippingPincode
+          ? {
+              city: snapshot.shippingCity || undefined,
+              state: snapshot.shippingState || undefined,
+              pincode: snapshot.shippingPincode || undefined
+            }
+          : undefined,
+      isEmi: snapshot.isEmi || false,
+      emiInstallmentNumber: snapshot.isEmi ? snapshot.emiInstallmentNumber : undefined,
+      emiTotalInstallments: snapshot.isEmi ? snapshot.emiTotalInstallments : undefined,
+      emiDurationMonths: snapshot.isEmi ? snapshot.emiDurationMonths : undefined,
+      emiAccessMonths: snapshot.isEmi ? snapshot.emiAccessMonths : undefined,
+      emiTotalAmountPaise: snapshot.isEmi ? snapshot.emiTotalAmountPaise : undefined,
+      emiAccessUntil: snapshot.isEmi ? snapshot.emiAccessUntil || undefined : undefined,
       completedAt: snapshot.verifiedAt || snapshot.updatedAt || nowIso,
       timestamp: nowIso,
       source: 'ayurveez-pg.vercel.app'
     };
 
-    // Only include full customer email/phone on verified admin-authenticated events
+    // Only include full customer email/phone/delivery address on verified admin-authenticated events
     if (isAdminEvent) {
       const email = String(body.customerEmail || '').trim().slice(0, 160);
       const wa = String(body.customerWhatsapp || '').trim().slice(0, 20);
       if (email) payload.customerEmail = email;
       if (wa) payload.customerWhatsapp = wa;
+      if (body.deliveryAddress && typeof body.deliveryAddress === 'object') {
+        payload.deliveryAddress = body.deliveryAddress;
+      }
     }
 
-    // Deduplicate identical event deliveries per order within 10 minutes
-    const idem = await claimIdempotencyKey(`wh:${orderIdForIdem}:${finalEvent}`, 600);
+    // Deduplicate identical event deliveries per order within 10 minutes (skip dedup for fulfillment updates)
+    const idemKey = isFulfillmentPush
+      ? `wh:${orderIdForIdem}:${finalEvent}:${effectiveFulfillment || ''}:${effectiveTrackNo || ''}`
+      : `wh:${orderIdForIdem}:${finalEvent}`;
+    const idem = await claimIdempotencyKey(idemKey, 600);
     if (!idem.claimed && !Boolean(body.force)) {
       sendJson(res, 200, {
         ok: true,

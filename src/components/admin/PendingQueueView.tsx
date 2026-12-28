@@ -50,7 +50,54 @@ export function PendingQueueView({ orders, onOpenOrder }: PendingQueueViewProps)
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* Mobile stacked cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {awaitingVerification.map((o) => {
+                const ageHrs =
+                  (Date.now() - new Date(o.submittedAt || o.createdAt).getTime()) / 3_600_000;
+                const overdue = ageHrs >= 6;
+                return (
+                  <div
+                    key={o.id}
+                    className={`p-3.5 space-y-2 ${overdue ? 'bg-amber-50/40' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-bold text-slate-900">{o.orderNumber}</div>
+                        <div className="text-xs font-medium text-slate-800 truncate">{o.customerName}</div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {o.businessName} · {methodLabel(o.paymentMethod)}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono text-xs font-bold tabular-nums text-[#1E3A8A]">
+                          {formatPaise(o.payableAmountPaise)}
+                        </div>
+                        <div className={`text-[10px] font-medium mt-0.5 ${overdue ? 'text-rose-700' : 'text-slate-500'}`}>
+                          {ageHrs < 1 ? `${Math.max(1, Math.round(ageHrs * 60))}m` : `${ageHrs.toFixed(1)}h`}
+                          {overdue ? ' overdue' : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                      <span className="font-mono text-[10px] text-slate-500 truncate">
+                        {o.customerUtr ? `UTR: ${o.customerUtr}` : `+${o.customerWhatsapp}`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenOrder(o)}
+                        className="h-8 px-3.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172E6E] text-white text-xs font-semibold shrink-0"
+                      >
+                        Verify
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
@@ -145,7 +192,37 @@ export function PendingQueueView({ orders, onOpenOrder }: PendingQueueViewProps)
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* Mobile stacked cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {awaitingCustomer.map((o) => (
+                <div key={o.id} className="p-3.5 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-mono text-xs font-semibold text-slate-900 truncate">
+                      {o.orderNumber}
+                    </div>
+                    <div className="text-xs text-slate-800 truncate">{o.customerName}</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {o.businessName} · {methodLabel(o.paymentMethod)}
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <div className="font-mono text-xs font-bold tabular-nums text-indigo-700">
+                      {formatPaise(o.payableAmountPaise)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenOrder(o)}
+                      className="h-7 px-3 rounded-lg border border-slate-200 bg-white text-slate-800 text-[11px] font-semibold"
+                    >
+                      Review
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">

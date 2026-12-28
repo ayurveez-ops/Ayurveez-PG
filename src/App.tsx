@@ -11,6 +11,7 @@ import {
   ListChecks,
   LogOut,
   Menu,
+  Package,
   RefreshCw,
   Settings,
   X
@@ -45,6 +46,7 @@ import { BrandMark } from './components/BrandMark';
 import { CheckoutPage } from './components/CheckoutPage';
 import { BusinessesProductsView } from './components/admin/BusinessesProductsView';
 import { DashboardView } from './components/admin/DashboardView';
+import { OrderDetailsView } from './components/admin/OrderDetailsView';
 import { OrderVerifyModal } from './components/admin/OrderVerifyModal';
 import { PendingQueueView } from './components/admin/PendingQueueView';
 import { ReconcileView } from './components/admin/ReconcileView';
@@ -56,6 +58,7 @@ import { TransactionsView } from './components/admin/TransactionsView';
 type AdminTab =
   | 'dashboard'
   | 'pending'
+  | 'orders'
   | 'transactions'
   | 'reconcile'
   | 'businesses'
@@ -282,10 +285,16 @@ export default function App() {
 
   const allowedTabs: AdminTab[] =
     staffRole === 'super_admin'
-      ? ['dashboard', 'pending', 'transactions', 'reconcile', 'businesses', 'reports', 'guide', 'settings']
+      ? ['dashboard', 'pending', 'orders', 'transactions', 'reconcile', 'businesses', 'reports', 'guide', 'settings']
       : staffRole === 'finance_admin'
-        ? ['dashboard', 'pending', 'transactions', 'reconcile', 'reports']
-        : ['dashboard', 'transactions'];
+        ? ['dashboard', 'pending', 'orders', 'transactions', 'reconcile', 'reports']
+        : ['dashboard', 'orders', 'transactions'];
+
+  const physicalPendingCount = visibleOrders.filter(
+    (o) =>
+      (o.productCategory === 'physical' || o.paymentMethod === 'COD') &&
+      (o.fulfillmentStatus || 'PLACED') === 'PLACED'
+  ).length;
 
   const allNavItems: Array<{
     id: AdminTab;
@@ -295,6 +304,7 @@ export default function App() {
   }> = [
     { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
     { id: 'pending', label: 'Pending Verification', icon: Clock, badge: pendingCount || undefined },
+    { id: 'orders', label: 'Order Details', icon: Package, badge: physicalPendingCount || undefined },
     { id: 'transactions', label: 'Transactions', icon: ListChecks },
     { id: 'reconcile', label: 'Reconciliation', icon: FileSpreadsheet },
     { id: 'businesses', label: 'Businesses & Catalog', icon: Building2 },
@@ -504,7 +514,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-3 pb-20 sm:p-6 lg:pb-6 max-w-7xl w-full mx-auto space-y-5 sm:space-y-6">
           {dataError && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 break-words">
               {dataError}
@@ -553,6 +563,15 @@ export default function App() {
               )}
               {effectiveTab === 'pending' && allowedTabs.includes('pending') && (
                 <PendingQueueView orders={visibleOrders} onOpenOrder={setActiveOrder} />
+              )}
+              {effectiveTab === 'orders' && allowedTabs.includes('orders') && (
+                <OrderDetailsView
+                  orders={visibleOrders}
+                  businesses={visibleBusinesses}
+                  staffRole={staffRole}
+                  onOrderUpdated={handleOrderUpdated}
+                  onOpenPaymentVerify={setActiveOrder}
+                />
               )}
               {effectiveTab === 'transactions' && (
                 <TransactionsView
@@ -608,6 +627,61 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      {(() => {
+        const mobileBottomItems = [
+          { id: 'dashboard' as AdminTab, label: 'Home', icon: LayoutDashboard },
+          ...(allowedTabs.includes('pending')
+            ? [{ id: 'pending' as AdminTab, label: 'Pending', icon: Clock, badge: pendingCount || undefined }]
+            : []),
+          { id: 'orders' as AdminTab, label: 'Orders', icon: Package, badge: physicalPendingCount || undefined },
+          allowedTabs.includes('businesses')
+            ? { id: 'businesses' as AdminTab, label: 'Catalog', icon: Building2 }
+            : { id: 'transactions' as AdminTab, label: 'Txns', icon: ListChecks }
+        ].slice(0, 4);
+        return (
+          <nav
+            aria-label="Mobile quick navigation"
+            className={`no-print fixed bottom-0 inset-x-0 z-30 lg:hidden bg-white/95 backdrop-blur border-t border-slate-200 grid ${
+              mobileBottomItems.length === 3 ? 'grid-cols-4' : 'grid-cols-5'
+            } h-16 px-1`}
+          >
+            {mobileBottomItems.map((item) => {
+            const Icon = item.icon;
+            const active = effectiveTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition ${
+                  active ? 'text-[#0F172A]' : 'text-slate-500'
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {item.badge ? (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white font-mono text-[9px] font-bold flex items-center justify-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="truncate max-w-[60px]">{item.label}</span>
+              </button>
+            );
+          })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-slate-500"
+            >
+              <Menu className="w-5 h-5" />
+              <span>Menu</span>
+            </button>
+          </nav>
+        );
+      })()}
 
       {activeOrder && (
         <OrderVerifyModal

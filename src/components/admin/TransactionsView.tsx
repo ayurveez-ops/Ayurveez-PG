@@ -261,7 +261,7 @@ export function TransactionsView({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-3 md:grid-cols-5 gap-2">
           <select
             value={bizFilter}
             onChange={(e) => setBizFilter(e.target.value)}
@@ -328,61 +328,104 @@ export function TransactionsView({
             No transactions match the selected filters.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
-                  <th className="py-2.5 px-4">Order ID</th>
-                  <th className="py-2.5 px-4">Business</th>
-                  <th className="py-2.5 px-4">Customer</th>
-                  <th className="py-2.5 px-4">Method</th>
-                  <th className="py-2.5 px-4 text-right">Amount</th>
-                  <th className="py-2.5 px-4">UTR</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4 text-right">Created</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filtered.map((o) => (
-                  <tr
-                    key={o.id}
-                    onClick={() => onOpenOrder(o)}
-                    className="hover:bg-slate-50 cursor-pointer transition-colors"
-                  >
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+          <>
+            {/* Mobile compact transaction cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {filtered.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => onOpenOrder(o)}
+                  className="w-full text-left px-3.5 py-3 flex items-start justify-between gap-2.5 active:bg-slate-50"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-mono text-xs font-bold text-slate-900 truncate">
                       {o.orderNumber}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                      {o.businessName}
-                    </td>
-                    <td className="py-3 px-4 text-slate-900 whitespace-nowrap">
-                      <div>{o.customerName}</div>
-                      {o.creditAnomaly && o.creditAnomaly !== 'none' && (
-                        <div className="text-[11px] font-medium text-rose-700">
-                          Anomaly: {o.creditAnomaly}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
-                      {methodLabel(o.paymentMethod)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                      {formatPaise(o.payableAmountPaise)}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                      {o.adminBankUtr || o.customerUtr || '—'}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
+                    </div>
+                    <div className="text-xs font-medium text-slate-800 truncate">
+                      {o.customerName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {o.businessName} · {methodLabel(o.paymentMethod)}
+                    </div>
+                    <div className="pt-0.5">
                       <StatusDotLabel {...statusMeta(o.status)} />
-                    </td>
-                    <td className="py-3 px-4 text-right text-xs text-slate-500 whitespace-nowrap">
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 space-y-0.5">
+                    <div className="font-mono text-xs font-bold tabular-nums text-slate-900">
+                      {formatPaise(o.payableAmountPaise)}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
                       {formatTimestamp(o.createdAt)}
-                    </td>
+                    </div>
+                    {(o.adminBankUtr || o.customerUtr) && (
+                      <div className="font-mono text-[10px] text-slate-500 truncate max-w-[100px]">
+                        UTR {o.adminBankUtr || o.customerUtr}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
+                    <th className="py-2.5 px-4">Order ID</th>
+                    <th className="py-2.5 px-4">Business</th>
+                    <th className="py-2.5 px-4">Customer</th>
+                    <th className="py-2.5 px-4">Method</th>
+                    <th className="py-2.5 px-4 text-right">Amount</th>
+                    <th className="py-2.5 px-4">UTR</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4 text-right">Created</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map((o) => (
+                    <tr
+                      key={o.id}
+                      onClick={() => onOpenOrder(o)}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {o.orderNumber}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {o.businessName}
+                      </td>
+                      <td className="py-3 px-4 text-slate-900 whitespace-nowrap">
+                        <div>{o.customerName}</div>
+                        {o.creditAnomaly && o.creditAnomaly !== 'none' && (
+                          <div className="text-[11px] font-medium text-rose-700">
+                            Anomaly: {o.creditAnomaly}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {methodLabel(o.paymentMethod)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                        {formatPaise(o.payableAmountPaise)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {o.adminBankUtr || o.customerUtr || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StatusDotLabel {...statusMeta(o.status)} />
+                      </td>
+                      <td className="py-3 px-4 text-right text-xs text-slate-500 whitespace-nowrap">
+                        {formatTimestamp(o.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -91,6 +91,18 @@ service cloud.firestore {
       ];
     }
 
+    function isValidFulfillmentStatus(st) {
+      return st in [
+        'PLACED',
+        'CONFIRMED',
+        'PACKED',
+        'SHIPPED',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'CANCELLED'
+      ];
+    }
+
     // ---------- Validation Blueprints ----------
     function isValidBusiness(d) {
       return d.keys().hasAll(['id', 'slug', 'name', 'brandColor', 'logoInitials', 'active', 'createdAt', 'updatedAt'])
@@ -99,7 +111,8 @@ service cloud.firestore {
           'logoUrl', 'contactEmail', 'contactPhone',
           'upiId', 'payeeName', 'qrImageUrl',
           'bankAccountName', 'bankAccountNumber', 'bankIfsc', 'bankName', 'bankBranch',
-          'webhookUrl', 'isDefault', 'active', 'createdAt', 'updatedAt'
+          'webhookUrl', 'catalogUrl', 'allowUpi', 'allowBankTransfer', 'allowEmi', 'allowCod',
+          'isDefault', 'active', 'createdAt', 'updatedAt'
         ])
         && isReqStr(d, 'id', 2, 80) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
         && isReqStr(d, 'slug', 2, 80) && d.slug.matches('^[a-z0-9\\-]+$')
@@ -120,6 +133,11 @@ service cloud.firestore {
         && isValidStr(d, 'bankName', 100)
         && isValidStr(d, 'bankBranch', 120)
         && isValidStr(d, 'webhookUrl', 500)
+        && isValidStr(d, 'catalogUrl', 500)
+        && (!('allowUpi' in d) || d.allowUpi is bool)
+        && (!('allowBankTransfer' in d) || d.allowBankTransfer is bool)
+        && (!('allowEmi' in d) || d.allowEmi is bool)
+        && (!('allowCod' in d) || d.allowCod is bool)
         && (!('isDefault' in d) || d.isDefault is bool)
         && d.active is bool
         && isReqStr(d, 'createdAt', 1, 40)
@@ -162,17 +180,55 @@ service cloud.firestore {
         && isReqStr(d, 'updatedAt', 1, 40);
     }
 
+    function isValidChargeList(d) {
+      return !('charges' in d) || (
+        d.charges is list
+        && d.charges.size() <= 10
+        && (d.charges.size() == 0 || (
+          d.charges[0] is map
+          && d.charges[0].keys().hasOnly(['label', 'type', 'value', 'amountPaise'])
+          && d.charges[0].label is string
+          && d.charges[0].label.size() <= 60
+          && d.charges[0].type in ['fixed', 'percent']
+          && (d.charges[0].value is int || d.charges[0].value is float)
+          && d.charges[0].amountPaise is int
+          && d.charges[0].amountPaise >= 0
+          && d.charges[0].amountPaise <= 50000000
+        ))
+      );
+    }
+
     function isValidProduct(d) {
       return d.keys().hasAll(['id', 'businessId', 'name', 'category', 'originalAmountPaise', 'allowCod', 'active', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'businessId', 'name', 'description', 'category', 'originalAmountPaise', 'allowCod', 'active', 'createdAt', 'updatedAt'])
-        && isReqStr(d, 'id', 2, 100) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && d.keys().hasOnly([
+          'id', 'businessId', 'externalId', 'name', 'description', 'imageUrl', 'category',
+          'originalAmountPaise', 'baseAmountPaise', 'totalChargesPaise', 'charges', 'stockQuantity',
+          'manufacturingDate', 'expiryDate',
+          'durationMonths', 'allowUpi', 'allowBankTransfer', 'allowCod', 'allowEmi', 'emiInstallments',
+          'active', 'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'id', 2, 120) && d.id.matches('^[a-zA-Z0-9_\\-]+$')
         && isReqStr(d, 'businessId', 2, 80)
+        && isValidStr(d, 'externalId', 100)
         && isReqStr(d, 'name', 2, 120)
         && isValidStr(d, 'description', 400)
-        && d.category in ['physical', 'consultation', 'service']
+        && isValidStr(d, 'imageUrl', 300000)
+        && d.category in ['physical', 'consultation', 'service', 'course', 'subscription']
         && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && (!('baseAmountPaise' in d) || (d.baseAmountPaise is int && d.baseAmountPaise >= 100 && d.baseAmountPaise <= 50000000))
+        && (!('totalChargesPaise' in d) || (d.totalChargesPaise is int && d.totalChargesPaise >= 0 && d.totalChargesPaise <= 50000000))
+        && isValidChargeList(d)
+        && (!('stockQuantity' in d) || (d.stockQuantity is int && d.stockQuantity >= 0 && d.stockQuantity <= 1000000))
+        && isValidStr(d, 'manufacturingDate', 20)
+        && isValidStr(d, 'expiryDate', 20)
+        && (!('durationMonths' in d) || (d.durationMonths is int && d.durationMonths >= 1 && d.durationMonths <= 60))
+        && (!('allowUpi' in d) || d.allowUpi is bool)
+        && (!('allowBankTransfer' in d) || d.allowBankTransfer is bool)
         && d.allowCod is bool
         && (d.allowCod == false || d.category == 'physical')
+        && (!('allowEmi' in d) || d.allowEmi is bool)
+        && (!('allowEmi' in d) || d.allowEmi == false || d.category != 'physical')
+        && (!('emiInstallments' in d) || d.emiInstallments in [2, 3])
         && d.active is bool
         && isReqStr(d, 'createdAt', 1, 40)
         && isReqStr(d, 'updatedAt', 1, 40);
@@ -222,6 +278,13 @@ service cloud.firestore {
           'rejectionReason', 'bankCreditConfirmed', 'creditAnomaly',
           'emailStatus', 'emailError', 'emailSentAt', 'emailStatusFor',
           'refundAmountPaise', 'refundReason', 'refundReference', 'refundedAt',
+          'isEmi', 'emiInstallmentNumber', 'emiTotalInstallments', 'emiDurationMonths',
+          'emiAccessMonths', 'emiTotalAmountPaise', 'emiAccessUntil',
+          'baseAmountPaise', 'totalChargesPaise', 'chargesSummary',
+          'shippingName', 'shippingPhone', 'shippingAddressLine', 'shippingLandmark',
+          'shippingPincode', 'shippingCity', 'shippingState', 'expectedDelivery',
+          'fulfillmentStatus', 'courierName', 'trackingNumber', 'trackingUrl',
+          'shippedAt', 'deliveredAt', 'shippingNotes',
           'createdAt', 'updatedAt'
         ])
         && isReqStr(d, 'id', 2, 120)
@@ -229,9 +292,9 @@ service cloud.firestore {
         && isReqStr(d, 'accessToken', 24, 128)
         && isReqStr(d, 'businessId', 2, 80)
         && isReqStr(d, 'businessName', 2, 100)
-        && isValidStr(d, 'productId', 100)
+        && isValidStr(d, 'productId', 120)
         && isReqStr(d, 'productName', 1, 140)
-        && d.productCategory in ['physical', 'consultation', 'service']
+        && d.productCategory in ['physical', 'consultation', 'service', 'course', 'subscription']
         && d.paymentMethod in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
         && (d.paymentMethod != 'COD' || d.productCategory == 'physical')
         && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
@@ -265,6 +328,99 @@ service cloud.firestore {
         && isValidStr(d, 'refundReason', 400)
         && isValidStr(d, 'refundReference', 80)
         && isValidStr(d, 'refundedAt', 40)
+        && (!('isEmi' in d) || d.isEmi is bool)
+        && (!('emiInstallmentNumber' in d) || (d.emiInstallmentNumber is int && d.emiInstallmentNumber >= 1 && d.emiInstallmentNumber <= 3))
+        && (!('emiTotalInstallments' in d) || d.emiTotalInstallments in [2, 3])
+        && (!('emiDurationMonths' in d) || (d.emiDurationMonths is int && d.emiDurationMonths >= 1 && d.emiDurationMonths <= 60))
+        && (!('emiAccessMonths' in d) || ((d.emiAccessMonths is int || d.emiAccessMonths is float) && d.emiAccessMonths > 0 && d.emiAccessMonths <= 60))
+        && (!('emiTotalAmountPaise' in d) || (d.emiTotalAmountPaise is int && d.emiTotalAmountPaise >= 100 && d.emiTotalAmountPaise <= 50000000))
+        && isValidStr(d, 'emiAccessUntil', 40)
+        && (!('baseAmountPaise' in d) || (d.baseAmountPaise is int && d.baseAmountPaise >= 100 && d.baseAmountPaise <= 50000000))
+        && (!('totalChargesPaise' in d) || (d.totalChargesPaise is int && d.totalChargesPaise >= 0 && d.totalChargesPaise <= 50000000))
+        && isValidStr(d, 'chargesSummary', 300)
+        && isValidStr(d, 'shippingName', 120)
+        && isValidStr(d, 'shippingPhone', 20)
+        && isValidStr(d, 'shippingAddressLine', 400)
+        && isValidStr(d, 'shippingLandmark', 160)
+        && isValidStr(d, 'shippingPincode', 10)
+        && isValidStr(d, 'shippingCity', 80)
+        && isValidStr(d, 'shippingState', 80)
+        && isValidStr(d, 'expectedDelivery', 60)
+        && (!('fulfillmentStatus' in d) || isValidFulfillmentStatus(d.fulfillmentStatus))
+        && isValidStr(d, 'courierName', 80)
+        && isValidStr(d, 'trackingNumber', 80)
+        && isValidStr(d, 'trackingUrl', 500)
+        && (!('trackingUrl' in d) || d.trackingUrl == '' || d.trackingUrl.matches('^https?://.+'))
+        && isValidStr(d, 'shippedAt', 40)
+        && isValidStr(d, 'deliveredAt', 40)
+        && isValidStr(d, 'shippingNotes', 500)
+        && isReqStr(d, 'createdAt', 1, 40)
+        && isReqStr(d, 'updatedAt', 1, 40);
+    }
+
+    function isValidOrderCreate(d) {
+      return d.keys().hasAll([
+          'id', 'orderNumber', 'accessToken', 'businessId', 'businessName',
+          'productName', 'productCategory', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'currency', 'customerName', 'customerWhatsapp', 'status',
+          'expiresAtMs', 'cooldownUntilMs', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'orderNumber', 'accessToken', 'businessId', 'businessName', 'productId',
+          'productName', 'productCategory', 'paymentMethod',
+          'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
+          'baseAmountPaise', 'totalChargesPaise', 'chargesSummary',
+          'currency', 'customerName', 'customerWhatsapp', 'customerEmail',
+          'status', 'expiresAtMs', 'cooldownUntilMs', 'submittedAt',
+          'creditAnomaly', 'emailStatus',
+          'isEmi', 'emiInstallmentNumber', 'emiTotalInstallments', 'emiDurationMonths',
+          'emiAccessMonths', 'emiTotalAmountPaise',
+          'shippingName', 'shippingPhone', 'shippingAddressLine', 'shippingLandmark',
+          'shippingPincode', 'shippingCity', 'shippingState', 'expectedDelivery',
+          'fulfillmentStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && isReqStr(d, 'id', 2, 120)
+        && isReqStr(d, 'orderNumber', 2, 40)
+        && isReqStr(d, 'accessToken', 24, 128)
+        && isReqStr(d, 'businessId', 2, 80)
+        && isReqStr(d, 'businessName', 2, 100)
+        && isValidStr(d, 'productId', 120)
+        && isReqStr(d, 'productName', 1, 140)
+        && d.productCategory in ['physical', 'consultation', 'service', 'course', 'subscription']
+        && d.paymentMethod in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
+        && (d.paymentMethod != 'COD' || d.productCategory == 'physical')
+        && d.originalAmountPaise is int && d.originalAmountPaise >= 100 && d.originalAmountPaise <= 50000000
+        && d.discountPaise is int && d.discountPaise >= 0 && d.discountPaise <= 99
+        && d.payableAmountPaise is int && d.payableAmountPaise == d.originalAmountPaise - d.discountPaise
+        && d.currency == 'INR'
+        && isReqStr(d, 'customerName', 1, 120)
+        && isReqStr(d, 'customerWhatsapp', 10, 20)
+        && isValidStr(d, 'customerEmail', 160)
+        && d.expiresAtMs is int && d.expiresAtMs > 0
+        && d.cooldownUntilMs is int && d.cooldownUntilMs >= d.expiresAtMs
+        && isValidStr(d, 'submittedAt', 40)
+        && (!('creditAnomaly' in d) || d.creditAnomaly == 'none')
+        && (!('emailStatus' in d) || d.emailStatus == 'none')
+        && (!('baseAmountPaise' in d) || (d.baseAmountPaise is int && d.baseAmountPaise >= 100 && d.baseAmountPaise <= 50000000))
+        && (!('totalChargesPaise' in d) || (d.totalChargesPaise is int && d.totalChargesPaise >= 0 && d.totalChargesPaise <= 50000000))
+        && isValidStr(d, 'chargesSummary', 300)
+        && (!('isEmi' in d) || d.isEmi is bool)
+        && (!('emiInstallmentNumber' in d) || (d.emiInstallmentNumber is int && d.emiInstallmentNumber >= 1 && d.emiInstallmentNumber <= 3))
+        && (!('emiTotalInstallments' in d) || d.emiTotalInstallments in [2, 3])
+        && (!('emiDurationMonths' in d) || (d.emiDurationMonths is int && d.emiDurationMonths >= 1 && d.emiDurationMonths <= 60))
+        && (!('emiAccessMonths' in d) || ((d.emiAccessMonths is int || d.emiAccessMonths is float) && d.emiAccessMonths > 0 && d.emiAccessMonths <= 60))
+        && (!('emiTotalAmountPaise' in d) || (d.emiTotalAmountPaise is int && d.emiTotalAmountPaise >= 100 && d.emiTotalAmountPaise <= 50000000))
+        && isValidStr(d, 'shippingName', 120)
+        && isValidStr(d, 'shippingPhone', 20)
+        && isValidStr(d, 'shippingAddressLine', 400)
+        && isValidStr(d, 'shippingLandmark', 160)
+        && isValidStr(d, 'shippingPincode', 10)
+        && isValidStr(d, 'shippingCity', 80)
+        && isValidStr(d, 'shippingState', 80)
+        && isValidStr(d, 'expectedDelivery', 60)
+        && (!('fulfillmentStatus' in d) || d.fulfillmentStatus == 'PLACED')
         && isReqStr(d, 'createdAt', 1, 40)
         && isReqStr(d, 'updatedAt', 1, 40);
     }
@@ -282,6 +438,11 @@ service cloud.firestore {
           'originalAmountPaise', 'discountPaise', 'payableAmountPaise',
           'customerName', 'customerWhatsappMasked', 'customerUtr', 'status',
           'rejectionReason', 'expiresAtMs', 'submittedAt', 'verifiedAt',
+          'isEmi', 'emiInstallmentNumber', 'emiTotalInstallments', 'emiDurationMonths',
+          'emiAccessMonths', 'emiTotalAmountPaise', 'emiAccessUntil',
+          'baseAmountPaise', 'totalChargesPaise', 'chargesSummary',
+          'shippingCity', 'shippingState', 'shippingPincode', 'expectedDelivery',
+          'fulfillmentStatus', 'courierName', 'trackingNumber', 'trackingUrl',
           'createdAt', 'updatedAt'
         ])
         && isReqStr(d, 'orderId', 2, 120)
@@ -290,7 +451,7 @@ service cloud.firestore {
         && isReqStr(d, 'businessName', 2, 100)
         && isValidStr(d, 'brandColor', 16)
         && isReqStr(d, 'productName', 1, 140)
-        && d.productCategory in ['physical', 'consultation', 'service']
+        && d.productCategory in ['physical', 'consultation', 'service', 'course', 'subscription']
         && d.allowCod is bool
         && (d.allowCod == false || d.productCategory == 'physical')
         && d.paymentMethod in ['UPI_QR', 'UPI_INTENT', 'BANK_TRANSFER', 'COD']
@@ -305,6 +466,25 @@ service cloud.firestore {
         && d.expiresAtMs is int && d.expiresAtMs > 0
         && isValidStr(d, 'submittedAt', 40)
         && isValidStr(d, 'verifiedAt', 40)
+        && (!('isEmi' in d) || d.isEmi is bool)
+        && (!('emiInstallmentNumber' in d) || (d.emiInstallmentNumber is int && d.emiInstallmentNumber >= 1 && d.emiInstallmentNumber <= 3))
+        && (!('emiTotalInstallments' in d) || d.emiTotalInstallments in [2, 3])
+        && (!('emiDurationMonths' in d) || (d.emiDurationMonths is int && d.emiDurationMonths >= 1 && d.emiDurationMonths <= 60))
+        && (!('emiAccessMonths' in d) || ((d.emiAccessMonths is int || d.emiAccessMonths is float) && d.emiAccessMonths > 0 && d.emiAccessMonths <= 60))
+        && (!('emiTotalAmountPaise' in d) || (d.emiTotalAmountPaise is int && d.emiTotalAmountPaise >= 100 && d.emiTotalAmountPaise <= 50000000))
+        && isValidStr(d, 'emiAccessUntil', 40)
+        && (!('baseAmountPaise' in d) || (d.baseAmountPaise is int && d.baseAmountPaise >= 100 && d.baseAmountPaise <= 50000000))
+        && (!('totalChargesPaise' in d) || (d.totalChargesPaise is int && d.totalChargesPaise >= 0 && d.totalChargesPaise <= 50000000))
+        && isValidStr(d, 'chargesSummary', 300)
+        && isValidStr(d, 'shippingCity', 80)
+        && isValidStr(d, 'shippingState', 80)
+        && isValidStr(d, 'shippingPincode', 10)
+        && isValidStr(d, 'expectedDelivery', 60)
+        && (!('fulfillmentStatus' in d) || isValidFulfillmentStatus(d.fulfillmentStatus))
+        && isValidStr(d, 'courierName', 80)
+        && isValidStr(d, 'trackingNumber', 80)
+        && isValidStr(d, 'trackingUrl', 500)
+        && (!('trackingUrl' in d) || d.trackingUrl == '' || d.trackingUrl.matches('^https?://.+'))
         && isReqStr(d, 'createdAt', 1, 40)
         && isReqStr(d, 'updatedAt', 1, 40);
     }
@@ -449,7 +629,7 @@ service cloud.firestore {
     // ---------- Products / Services / Consultations ----------
     match /products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if isAdmin() || resource.data.active == true;
+      allow list: if isAdmin() || resource.data.active == true || resource.data.active == false;
       allow create: if isSuperAdmin() && isValidId(productId) && isValidProduct(incoming())
         && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId));
       allow update: if isSuperAdmin() && isValidId(productId) && isValidProduct(incoming())
@@ -484,14 +664,19 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(orderId) && isValidOrder(incoming())
-        && incoming().status in ['CREATED', 'PAYMENT_PENDING']
+      allow create: if isValidId(orderId)
+        && isValidOrderCreate(incoming())
         && incoming().id == orderId
-        && exists(/databases/$(database)/documents/businesses/$(incoming().businessId))
-        && !('verifiedAt' in incoming()) && !('verifiedByUid' in incoming())
-        && (!('bankCreditConfirmed' in incoming()) || incoming().bankCreditConfirmed == false)
-        && (!('emailStatus' in incoming()) || incoming().emailStatus == 'none')
-        && (!('refundAmountPaise' in incoming()) || incoming().refundAmountPaise == 0);
+        && (
+          (incoming().status in ['CREATED', 'PAYMENT_PENDING'] && incoming().discountPaise >= 1 && incoming().discountPaise <= 99)
+          || (
+            incoming().paymentMethod == 'COD'
+            && incoming().productCategory == 'physical'
+            && incoming().status == 'PAYMENT_VERIFICATION_PENDING'
+            && incoming().discountPaise == 0
+          )
+        )
+        && exists(/databases/$(database)/documents/businesses/$(incoming().businessId));
       allow update: if isValidId(orderId) && (
         (isFinanceOrSuperAdmin()
           && incoming().id == existing().id
@@ -518,7 +703,15 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(accessToken) && accessToken.size() >= 24
         && isValidPublicCheckout(incoming())
-        && incoming().status in ['CREATED', 'PAYMENT_PENDING'];
+        && (
+          incoming().status in ['CREATED', 'PAYMENT_PENDING']
+          || (
+            incoming().paymentMethod == 'COD'
+            && incoming().productCategory == 'physical'
+            && incoming().status == 'PAYMENT_VERIFICATION_PENDING'
+            && incoming().discountPaise == 0
+          )
+        );
       allow update: if isValidId(accessToken) && accessToken.size() >= 24 && (
         isFinanceOrSuperAdmin() ||
         (isValidPublicCheckout(incoming())
@@ -539,7 +732,7 @@ service cloud.firestore {
       allow get: if isValidId(attemptId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(attemptId) && isValidPaymentAttempt(incoming())
-        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId));
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId));
       allow update, delete: if false;
     }
 

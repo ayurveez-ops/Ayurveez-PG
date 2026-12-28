@@ -168,11 +168,32 @@ type FirestoreField = {
   integerValue?: string;
   doubleValue?: number;
   booleanValue?: boolean;
+  arrayValue?: {
+    values?: Array<{
+      mapValue?: {
+        fields?: Record<string, FirestoreField>;
+      };
+    }>;
+  };
 };
+
+interface DecodedProductCharge {
+  label: string;
+  type: 'fixed' | 'percent';
+  value: number;
+  amountPaise: number;
+}
 
 function strVal(fields: Record<string, FirestoreField> | undefined, key: string): string {
   const f = fields?.[key];
   return typeof f?.stringValue === 'string' ? f.stringValue : '';
+}
+
+function numVal(fields: Record<string, FirestoreField> | undefined, key: string): number {
+  const f = fields?.[key];
+  if (typeof f?.doubleValue === 'number' && Number.isFinite(f.doubleValue)) return f.doubleValue;
+  if (typeof f?.integerValue === 'string') return Number(f.integerValue) || 0;
+  return 0;
 }
 
 function intVal(fields: Record<string, FirestoreField> | undefined, key: string): number {
@@ -184,6 +205,24 @@ function intVal(fields: Record<string, FirestoreField> | undefined, key: string)
 
 function boolVal(fields: Record<string, FirestoreField> | undefined, key: string): boolean {
   return Boolean(fields?.[key]?.booleanValue);
+}
+
+function decodeChargesList(fields: Record<string, FirestoreField> | undefined): DecodedProductCharge[] {
+  const vals = fields?.charges?.arrayValue?.values;
+  if (!Array.isArray(vals)) return [];
+  const out: DecodedProductCharge[] = [];
+  for (const v of vals.slice(0, 10)) {
+    const cf = v.mapValue?.fields;
+    if (!cf) continue;
+    const label = strVal(cf, 'label').slice(0, 60);
+    const type: 'fixed' | 'percent' = strVal(cf, 'type') === 'percent' ? 'percent' : 'fixed';
+    const value = numVal(cf, 'value');
+    const amountPaise = intVal(cf, 'amountPaise');
+    if (label && amountPaise > 0) {
+      out.push({ label, type, value, amountPaise });
+    }
+  }
+  return out;
 }
 
 function isValidFirestoreDocId(id: string): boolean {
@@ -216,6 +255,11 @@ export async function fetchPublicBusinessRecord(businessId: string): Promise<{
   slug: string;
   name: string;
   webhookUrl: string;
+  catalogUrl: string;
+  allowUpi: boolean;
+  allowBankTransfer: boolean;
+  allowEmi: boolean;
+  allowCod: boolean;
 } | null> {
   const fields = await fetchPublicFirestoreDoc('businesses', businessId);
   if (!fields) return null;
@@ -223,7 +267,12 @@ export async function fetchPublicBusinessRecord(businessId: string): Promise<{
     id: strVal(fields, 'id') || businessId,
     slug: strVal(fields, 'slug'),
     name: strVal(fields, 'name'),
-    webhookUrl: strVal(fields, 'webhookUrl')
+    webhookUrl: strVal(fields, 'webhookUrl'),
+    catalogUrl: strVal(fields, 'catalogUrl'),
+    allowUpi: fields.allowUpi ? boolVal(fields, 'allowUpi') : true,
+    allowBankTransfer: fields.allowBankTransfer ? boolVal(fields, 'allowBankTransfer') : true,
+    allowEmi: boolVal(fields, 'allowEmi'),
+    allowCod: fields.allowCod ? boolVal(fields, 'allowCod') : true
   };
 }
 
@@ -238,6 +287,9 @@ export interface AuthoritativeCheckoutSnapshot {
   originalAmountPaise: number;
   discountPaise: number;
   payableAmountPaise: number;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  chargesSummary: string;
   customerName: string;
   customerWhatsappMasked: string;
   customerUtr: string;
@@ -245,6 +297,21 @@ export interface AuthoritativeCheckoutSnapshot {
   rejectionReason: string;
   submittedAt: string;
   verifiedAt: string;
+  isEmi: boolean;
+  emiInstallmentNumber: number;
+  emiTotalInstallments: number;
+  emiDurationMonths: number;
+  emiAccessMonths: number;
+  emiTotalAmountPaise: number;
+  emiAccessUntil: string;
+  shippingCity: string;
+  shippingState: string;
+  shippingPincode: string;
+  expectedDelivery: string;
+  fulfillmentStatus: string;
+  courierName: string;
+  trackingNumber: string;
+  trackingUrl: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -266,6 +333,9 @@ export async function fetchPublicCheckoutSnapshot(
     originalAmountPaise: intVal(fields, 'originalAmountPaise'),
     discountPaise: intVal(fields, 'discountPaise'),
     payableAmountPaise: intVal(fields, 'payableAmountPaise'),
+    baseAmountPaise: fields.baseAmountPaise ? intVal(fields, 'baseAmountPaise') : undefined,
+    totalChargesPaise: fields.totalChargesPaise ? intVal(fields, 'totalChargesPaise') : undefined,
+    chargesSummary: strVal(fields, 'chargesSummary'),
     customerName: strVal(fields, 'customerName'),
     customerWhatsappMasked: strVal(fields, 'customerWhatsappMasked'),
     customerUtr: strVal(fields, 'customerUtr'),
@@ -273,6 +343,24 @@ export async function fetchPublicCheckoutSnapshot(
     rejectionReason: strVal(fields, 'rejectionReason'),
     submittedAt: strVal(fields, 'submittedAt'),
     verifiedAt: strVal(fields, 'verifiedAt'),
+    isEmi: boolVal(fields, 'isEmi'),
+    emiInstallmentNumber: intVal(fields, 'emiInstallmentNumber'),
+    emiTotalInstallments: intVal(fields, 'emiTotalInstallments'),
+    emiDurationMonths: intVal(fields, 'emiDurationMonths'),
+    emiAccessMonths:
+      typeof fields.emiAccessMonths?.doubleValue === 'number'
+        ? fields.emiAccessMonths.doubleValue
+        : intVal(fields, 'emiAccessMonths'),
+    emiTotalAmountPaise: intVal(fields, 'emiTotalAmountPaise'),
+    emiAccessUntil: strVal(fields, 'emiAccessUntil'),
+    shippingCity: strVal(fields, 'shippingCity'),
+    shippingState: strVal(fields, 'shippingState'),
+    shippingPincode: strVal(fields, 'shippingPincode'),
+    expectedDelivery: strVal(fields, 'expectedDelivery'),
+    fulfillmentStatus: strVal(fields, 'fulfillmentStatus'),
+    courierName: strVal(fields, 'courierName'),
+    trackingNumber: strVal(fields, 'trackingNumber'),
+    trackingUrl: strVal(fields, 'trackingUrl'),
     createdAt: strVal(fields, 'createdAt'),
     updatedAt: strVal(fields, 'updatedAt')
   };
@@ -307,12 +395,174 @@ export async function verifyStaffByEmailFirestore(email: string, idToken: string
   }
 }
 
+export async function fetchPublicBusinessList(): Promise<Array<{
+  id: string;
+  slug: string;
+  name: string;
+  tagline: string;
+  brandColor: string;
+  logoInitials: string;
+  active: boolean;
+  webhookUrl: string;
+  updatedAt: string;
+}>> {
+  const projectId = getFirestoreProjectId();
+  const dbId = getFirestoreDatabaseId();
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents/businesses?pageSize=100`;
+
+  const res = await fetch(endpoint, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000)
+  });
+  if (!res.ok) return [];
+  const json = (await res.json()) as {
+    documents?: Array<{ fields?: Record<string, FirestoreField> }>;
+  };
+  return (json.documents || [])
+    .map((d) => d.fields || {})
+    .map((fields) => ({
+      id: strVal(fields, 'id'),
+      slug: strVal(fields, 'slug'),
+      name: strVal(fields, 'name'),
+      tagline: strVal(fields, 'tagline'),
+      brandColor: strVal(fields, 'brandColor'),
+      logoInitials: strVal(fields, 'logoInitials'),
+      active: boolVal(fields, 'active'),
+      webhookUrl: strVal(fields, 'webhookUrl'),
+      updatedAt: strVal(fields, 'updatedAt')
+    }))
+    .filter((b) => b.id && b.active);
+}
+
+export async function fetchPublicProductsList(
+  businessId?: string,
+  options?: { includeInactive?: boolean }
+): Promise<Array<{
+  id: string;
+  businessId: string;
+  externalId: string;
+  name: string;
+  description: string;
+  category: string;
+  originalAmountPaise: number;
+  baseAmountPaise?: number;
+  totalChargesPaise?: number;
+  charges: DecodedProductCharge[];
+  stockQuantity?: number;
+  durationMonths: number;
+  allowCod: boolean;
+  allowEmi: boolean;
+  emiInstallments: number;
+  active: boolean;
+  updatedAt: string;
+}>> {
+  const projectId = getFirestoreProjectId();
+  const dbId = getFirestoreDatabaseId();
+  const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+
+  const activeValues = options?.includeInactive ? [true, false] : [true];
+  const responses = await Promise.all(
+    activeValues.map(async (activeFlag) => {
+      const res = await fetch(queryUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'products' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'active' },
+                op: 'EQUAL',
+                value: { booleanValue: activeFlag }
+              }
+            },
+            limit: 200
+          }
+        }),
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!res.ok) return [];
+      const rows = (await res.json()) as Array<{
+        document?: { fields?: Record<string, FirestoreField> };
+      }>;
+      return rows.map((r) => r.document?.fields || {}).filter((f) => Object.keys(f).length > 0);
+    })
+  );
+
+  const byId = new Map<string, Record<string, FirestoreField>>();
+  for (const fieldsList of responses) {
+    for (const fields of fieldsList) {
+      const id = strVal(fields, 'id');
+      if (id) byId.set(id, fields);
+    }
+  }
+
+  return Array.from(byId.values())
+    .map((fields) => ({
+      id: strVal(fields, 'id'),
+      businessId: strVal(fields, 'businessId'),
+      externalId: strVal(fields, 'externalId'),
+      name: strVal(fields, 'name'),
+      description: strVal(fields, 'description'),
+      category: strVal(fields, 'category'),
+      originalAmountPaise: intVal(fields, 'originalAmountPaise'),
+      baseAmountPaise: fields.baseAmountPaise ? intVal(fields, 'baseAmountPaise') : undefined,
+      totalChargesPaise: fields.totalChargesPaise ? intVal(fields, 'totalChargesPaise') : undefined,
+      charges: decodeChargesList(fields),
+      stockQuantity:
+        'stockQuantity' in fields &&
+        (fields.stockQuantity?.integerValue !== undefined || fields.stockQuantity?.doubleValue !== undefined)
+          ? intVal(fields, 'stockQuantity')
+          : undefined,
+      durationMonths: intVal(fields, 'durationMonths'),
+      allowCod: boolVal(fields, 'allowCod'),
+      allowEmi: boolVal(fields, 'allowEmi'),
+      emiInstallments: intVal(fields, 'emiInstallments'),
+      active: boolVal(fields, 'active'),
+      updatedAt: strVal(fields, 'updatedAt')
+    }))
+    .filter((p) => p.id && (!businessId || p.businessId === businessId));
+}
+
 export function resolveFallbackWebhookUrl(businessSlug?: string): string {
   const slug = (businessSlug || '').toLowerCase();
-  if (slug.includes('connect') && process.env.AYURVEEZ_CONNECT_WEBHOOK_URL) {
-    return process.env.AYURVEEZ_CONNECT_WEBHOOK_URL.trim();
+  if (slug.includes('connect')) {
+    return (
+      process.env.AYURVEEZ_CONNECT_WEBHOOK_URL ||
+      'https://ayurveez-connect.vercel.app/api/youpi/webhook'
+    ).trim();
   }
   return (process.env.DEFAULT_WEBHOOK_URL || '').trim();
+}
+
+export function resolveFallbackCatalogUrl(businessSlug?: string, webhookUrl?: string): string {
+  if (webhookUrl) {
+    try {
+      const parsed = new URL(webhookUrl);
+      if (parsed.protocol === 'https:') {
+        return `${parsed.origin}/api/youpi/catalog`;
+      }
+    } catch {
+      // Ignore malformed webhookUrl
+    }
+  }
+  const fallbackWh = resolveFallbackWebhookUrl(businessSlug);
+  if (fallbackWh) {
+    try {
+      return `${new URL(fallbackWh).origin}/api/youpi/catalog`;
+    } catch {
+      // Ignore malformed fallback
+    }
+  }
+  return '';
 }
 
 export function mapStatusToGatewayEvent(status: string): string {
@@ -325,6 +575,9 @@ export function mapStatusToGatewayEvent(status: string): string {
   if (st === 'EXPIRED') return 'EXPIRED';
   if (st === 'REFUND_PENDING') return 'REFUND_PENDING';
   if (st === 'REFUNDED') return 'REFUNDED';
+  if (st === 'CATALOG_UPDATED') return 'CATALOG_UPDATED';
+  if (st === 'FULFILLMENT_UPDATED') return 'FULFILLMENT_UPDATED';
+  if (st === 'ORDER_SHIPPED') return 'ORDER_SHIPPED';
   if (st === 'WEBHOOK_TEST' || st === 'TEST') return 'WEBHOOK_TEST';
   return st || 'PAYMENT_UPDATED';
 }
